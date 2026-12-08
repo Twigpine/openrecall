@@ -207,6 +207,7 @@ function wordRuns(s: string, out: string[]): string[] {
       words.push(run)
       continue
     }
+    const first = words.length
     let start = 0
     let previousWord = false
     for (const part of segmenter.segment(run)) {
@@ -216,8 +217,22 @@ function wordRuns(s: string, out: string[]): string[] {
       }
       previousWord = part.isWordLike === true
     }
-    if (start > 0 && JOINER.test(run)) out.push(run.toLowerCase())
     words.push(run.slice(start))
+    if (start === 0 || !JOINER.test(run)) continue
+    out.push(run.toLowerCase())
+    // Keep internal word boundaries inside a path, trimming prose outside its
+    // first and last punctuation-connected pieces (配置 | src/配置 | 文件.ts | 之后).
+    let left = first
+    let right = words.length - 1
+    while (left < right && !JOINER.test(words[left])) left++
+    while (right > left && !JOINER.test(words[right])) right--
+    if (left < right && (left > first || right < words.length - 1))
+      out.push(
+        words
+          .slice(left, right + 1)
+          .join('')
+          .toLowerCase(),
+      )
   }
   return words
 }

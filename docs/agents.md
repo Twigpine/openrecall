@@ -63,6 +63,10 @@ as `namespaces: [shared, project]`, producing one ranked, bounded answer with
 the namespace attached to each hit. Follow-up reads and all writes should pass
 their namespace explicitly. Opening a project does not change defaults.
 
+With remote caching enabled, project-ID recall warms an encrypted snapshot of the
+directory and the selected namespaces. A later offline session can use those
+snapshots, and the result reports the age of the oldest snapshot it used.
+
 The directory is encrypted and paginated (`limit` defaults to 20, maximum 50;
 `offset` selects the next page). Other agents see it through the same store and
 passphrase. Local stores on different machines remain separate until synced

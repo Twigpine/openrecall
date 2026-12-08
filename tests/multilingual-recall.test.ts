@@ -66,6 +66,20 @@ describe('multilingual first-response recall', () => {
     expect(tokenize('src/資料集.ts')).toContain('src/資料集.ts')
   })
 
+  test('a path embedded in unspaced prose retains its exact identifier bonus once', async () => {
+    const path = 'src/配置文件.ts'
+    const embedded = `配置${path}之后`
+    for (const tokens of [tokenize, tokenizeAll]) {
+      for (const value of [embedded, path, `配置${path}`, `${path}之后`])
+        expect(tokens(value).filter(t => t === path)).toEqual([path])
+      expect(tokens('配置src/mcp.ts之后').filter(t => t === 'src/mcp.ts')).toHaveLength(1)
+    }
+    const client = new StubClient()
+    client.entries = { 'a.md': '配置 src 配置 文件 ts 之后', 'z.md': embedded }
+    const hit = await makeTools(client, 'user:me').recall(path, undefined, 1)
+    expect(hit.text).toContain('### z.md')
+  })
+
   test('both tokenizers agree on equivalent accent spellings and retain the accent', () => {
     for (const tokens of [tokenize, tokenizeAll]) {
       expect(tokens('茶')).toEqual(['茶'])

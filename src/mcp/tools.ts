@@ -135,7 +135,8 @@ const timed =
  * casts (one returning `skipped` where `PushResult` says `unchanged`, and
  * omitting `namespace`), which is exactly the drift a cast hides.
  */
-export type MemoryClient = Pick<OpenRecallClient, 'pull' | 'push' | 'hashes' | 'delete' | 'entry'>
+export type MemoryClient = Pick<OpenRecallClient, 'pull' | 'push' | 'hashes' | 'delete' | 'entry'> &
+  Partial<Pick<OpenRecallClient, 'hasOfflineMirror'>>
 
 /** Entry order by key. Not the default sort, which compares "key,value" pairs. */
 const byKey = ([a]: [string, unknown], [b]: [string, unknown]) => (a < b ? -1 : 1)
@@ -717,33 +718,45 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
     timer: Timer,
     catalog: string,
     key: string,
-  ): Promise<string | undefined> {
-    try {
-      return await entryTimed(timer, catalog, key)
-    } catch (e) {
-      if (
-        e instanceof OpenRecallHttpError &&
-        e.status === 404 &&
-        (e.code === 'empty' || e.code === 'entry_not_found')
-      )
-        return undefined
-      if (!(e instanceof OpenRecallProtocolError)) throw e
+  ): Promise<{ body?: string; staleMs?: number }> {
+    if (!client.hasOfflineMirror) {
+      try {
+        return { body: await entryTimed(timer, catalog, key) }
+      } catch (e) {
+        if (
+          e instanceof OpenRecallHttpError &&
+          e.status === 404 &&
+          (e.code === 'empty' || e.code === 'entry_not_found')
+        )
+          return {}
+        if (!(e instanceof OpenRecallProtocolError)) throw e
+      }
     }
-    // Legacy servers return the whole catalog to a single-entry request.
-    const { entries, version } = await pullTimed(timer, catalog)
-    if (Object.hasOwn(entries, key)) return entries[key]
-    if (version > 0 && Object.hasOwn(await client.hashes(catalog, { observe: false }), key))
+    // A mirror is published by a complete pull. Use its normal incremental
+    // refresh online so a later process can resolve the same ID while offline.
+    // Older servers without the entry view also use this catalog read.
+    const { entries, version, served } = await pullTimed(timer, catalog, {
+      allowStale: true,
+      observe: false,
+    })
+    const body = Object.hasOwn(entries, key) ? entries[key] : undefined
+    if (served?.source === 'mirror') return { body, staleMs: served.staleMs }
+    if (
+      body === undefined &&
+      version > 0 &&
+      Object.hasOwn(await client.hashes(catalog, { observe: false }), key)
+    )
       throw new Error('the registered project directory entry is unreadable')
-    return undefined
+    return { body }
   }
 
-  async function projectScopes(timer: Timer, project: string): Promise<string[]> {
+  async function projectScopes(timer: Timer, project: string) {
     const id = projectId(project)
     const catalog = projectCatalog(defaultNamespace)
     const key = projectKey(id)
-    let body: string | undefined
+    let entry: Awaited<ReturnType<typeof projectEntry>>
     try {
-      body = await projectEntry(timer, catalog, key)
+      entry = await projectEntry(timer, catalog, key)
     } catch (e) {
       const d = denial(
         'Reading the project directory',
@@ -755,12 +768,17 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
       if (d) throw new Rendered(d)
       throw e
     }
-    if (body === undefined)
+    if (entry.body === undefined) {
+      if (entry.staleMs !== undefined)
+        throw new Error(
+          `project "${id}" is absent from the cached directory. Reconnect to check the current directory.`,
+        )
       throw new Error(
         `unknown project "${id}". Check memory_projects for its ID or use memory_project to register a new project.`,
       )
-    const record = readProjectRecord(defaultNamespace, key, body)
-    return [defaultNamespace, record.namespace]
+    }
+    const record = readProjectRecord(defaultNamespace, key, entry.body)
+    return { namespaces: [defaultNamespace, record.namespace], staleMs: entry.staleMs ?? null }
   }
 
   async function getViaPull(timer: Timer, key: string, ns: string): Promise<ToolResult> {
@@ -813,10 +831,13 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
         project?: string,
       ) => {
         try {
+          let staleMs: number | null = null
           if (project !== undefined) {
             if (namespace !== undefined || namespaces !== undefined)
               throw new Error('use project on its own, without namespace or namespaces')
-            namespaces = await projectScopes(timer, project)
+            const scope = await projectScopes(timer, project)
+            namespaces = scope.namespaces
+            staleMs = scope.staleMs
           }
           if (namespaces && namespace !== undefined)
             throw new Error('use either namespace or namespaces, not both')
@@ -830,7 +851,6 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
           // while the server is unreachable: it is read-only, it is what an
           // agent needs first, and the lead line says so when it happens.
           // `get` and `search` do not allow it, nor does any write.
-          let staleMs: number | null = null
           const pulled = await Promise.all(
             sources.map(async source => {
               try {
