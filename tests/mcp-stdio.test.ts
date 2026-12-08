@@ -267,11 +267,41 @@ for (const l of launchers) {
         expect(result).toContain('zircon preview cluster')
         expect(result).not.toContain('forbidden cluster')
         expect(result).toContain(`### prefs.md (${namespace})`)
+        const shortcut = await agentA.callTool({
+          name: 'memory_recall',
+          arguments: { query: 'release', project },
+        })
+        expect(shortcut.isError).toBeFalsy()
+        expect(text(shortcut)).toBe(result)
+        const miss = await agentA.callTool({
+          name: 'memory_recall',
+          arguments: { query: 'release', project: 'github.com/missing/drawstrike' },
+        })
+        expect(miss.isError).toBe(true)
+        expect(text(await agentA.callTool({ name: 'memory_projects', arguments: {} }))).toBe(
+          directory,
+        )
         const shared = text(
           await agentA.callTool({ name: 'memory_recall', arguments: { query: 'release' } }),
         )
         expect(shared).not.toContain('zircon preview cluster')
         expect(shared).toContain('concise and reviewed')
+
+        await agentB.callTool({
+          name: 'memory_save',
+          arguments: {
+            key: 'rollout.md',
+            namespace,
+            content: `配布手順。${'確認を続けます。'.repeat(100)}担当者は佐藤です。`,
+          },
+        })
+        const multilingual = await agentA.callTool({
+          name: 'memory_recall',
+          arguments: { query: '配布手順と担当者', project },
+        })
+        expect(multilingual.isError).toBeFalsy()
+        expect(text(multilingual)).toContain(`### rollout.md (${namespace})`)
+        expect(text(multilingual)).toContain('担当者は佐藤です。')
 
         const dataDir = join(home, 'data')
         for (const rel of readdirSync(dataDir, { recursive: true }) as string[]) {

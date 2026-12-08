@@ -20,6 +20,7 @@ import {
 } from '../../client/index.ts'
 import { SecretFoundError } from '../../client/secretscan.ts'
 import { validateNamespace } from '../namespace.ts'
+import { projectCatalog, projectId, projectKey, readProjectRecord } from './project-directory.ts'
 import {
   type IndexDoc,
   RecallIndex,
@@ -78,7 +79,7 @@ class Timer {
    * decrypt; a client without that breakdown (a test double) is charged
    * entirely to fetch, from the elapsed time the caller measured around it.
    */
-  private longestRead = -1
+  private parallelRead = { elapsed: -1, fetch: 0, decrypt: 0 }
 
   read(elapsed: number, timings?: PullResult['timings'], parallel = false): void {
     this.bytes += timings?.bytes ?? 0
@@ -87,10 +88,7 @@ class Timer {
     const fetch = timings ? timings.fetchMs + timings.parseMs : elapsed
     const decrypt = timings?.decryptMs ?? 0
     if (parallel) {
-      if (elapsed < this.longestRead) return
-      this.longestRead = elapsed
-      this.ms.fetch = fetch
-      this.ms.decrypt = decrypt
+      if (elapsed > this.parallelRead.elapsed) this.parallelRead = { elapsed, fetch, decrypt }
     } else {
       this.ms.fetch += fetch
       this.ms.decrypt += decrypt
@@ -104,8 +102,8 @@ class Timer {
 
   done(): Timings {
     return {
-      fetch: round(this.ms.fetch),
-      decrypt: round(this.ms.decrypt),
+      fetch: round(this.ms.fetch + this.parallelRead.fetch),
+      decrypt: round(this.ms.decrypt + this.parallelRead.decrypt),
       rank: round(this.ms.rank),
       format: round(this.ms.format),
       total: round(performance.now() - this.started),
@@ -137,7 +135,8 @@ const timed =
  * casts (one returning `skipped` where `PushResult` says `unchanged`, and
  * omitting `namespace`), which is exactly the drift a cast hides.
  */
-export type MemoryClient = Pick<OpenRecallClient, 'pull' | 'push' | 'hashes' | 'delete' | 'entry'>
+export type MemoryClient = Pick<OpenRecallClient, 'pull' | 'push' | 'hashes' | 'delete' | 'entry'> &
+  Partial<Pick<OpenRecallClient, 'hasOfflineMirror'>>
 
 /** Entry order by key. Not the default sort, which compares "key,value" pairs. */
 const byKey = ([a]: [string, unknown], [b]: [string, unknown]) => (a < b ? -1 : 1)
@@ -525,7 +524,7 @@ function clipPassages(text: string, query: string, cap: number): string {
 
   // Start at a sentence or line boundary beyond the visible opening. Keeping
   // the second passage whole avoids clipping a value or a trailing qualifier.
-  const boundary = /(?<=[.!?])\s+|\n+/g
+  const boundary = /(?<=[.!?])\s+|\n+|(?<=[。！？])/g
   boundary.lastIndex = opening.length - 1
   if (!boundary.exec(text)) return opening
   let best = ''
@@ -701,6 +700,87 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
     return r
   }
 
+  async function entryTimed(timer: Timer, ns: string, key: string): Promise<string> {
+    const started = performance.now()
+    let breakdown: PullResult['timings']
+    try {
+      const body = await client.entry(ns, key, timing => {
+        breakdown = timing
+      })
+      timer.entries++
+      return body
+    } finally {
+      timer.read(performance.now() - started, breakdown)
+    }
+  }
+
+  async function projectEntry(
+    timer: Timer,
+    catalog: string,
+    key: string,
+  ): Promise<{ body?: string; staleMs?: number }> {
+    if (!client.hasOfflineMirror) {
+      try {
+        return { body: await entryTimed(timer, catalog, key) }
+      } catch (e) {
+        if (
+          e instanceof OpenRecallHttpError &&
+          e.status === 404 &&
+          (e.code === 'empty' || e.code === 'entry_not_found')
+        )
+          return {}
+        if (!(e instanceof OpenRecallProtocolError)) throw e
+      }
+    }
+    // A mirror is published by a complete pull. Use its normal incremental
+    // refresh online so a later process can resolve the same ID while offline.
+    // Older servers without the entry view also use this catalog read.
+    const { entries, version, served } = await pullTimed(timer, catalog, {
+      allowStale: true,
+      observe: false,
+    })
+    const body = Object.hasOwn(entries, key) ? entries[key] : undefined
+    if (served?.source === 'mirror') return { body, staleMs: served.staleMs }
+    if (
+      body === undefined &&
+      version > 0 &&
+      Object.hasOwn(await client.hashes(catalog, { observe: false }), key)
+    )
+      throw new Error('the registered project directory entry is unreadable')
+    return { body }
+  }
+
+  async function projectScopes(timer: Timer, project: string) {
+    const id = projectId(project)
+    const catalog = projectCatalog(defaultNamespace)
+    const key = projectKey(id)
+    let entry: Awaited<ReturnType<typeof projectEntry>>
+    try {
+      entry = await projectEntry(timer, catalog, key)
+    } catch (e) {
+      const d = denial(
+        'Reading the project directory',
+        catalog,
+        defaultNamespace,
+        'No memories were searched.',
+        e,
+      )
+      if (d) throw new Rendered(d)
+      throw e
+    }
+    if (entry.body === undefined) {
+      if (entry.staleMs !== undefined)
+        throw new Error(
+          `project "${id}" is absent from the cached directory. Reconnect to check the current directory.`,
+        )
+      throw new Error(
+        `unknown project "${id}". Check memory_projects for its ID or use memory_project to register a new project.`,
+      )
+    }
+    const record = readProjectRecord(defaultNamespace, key, entry.body)
+    return { namespaces: [defaultNamespace, record.namespace], staleMs: entry.staleMs ?? null }
+  }
+
   async function getViaPull(timer: Timer, key: string, ns: string): Promise<ToolResult> {
     const { entries, version } = await pullTimed(timer, ns)
     if (Object.keys(entries).length === 0) {
@@ -748,8 +828,17 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
         namespace?: string,
         limit: number = 5,
         namespaces?: string[],
+        project?: string,
       ) => {
         try {
+          let staleMs: number | null = null
+          if (project !== undefined) {
+            if (namespace !== undefined || namespaces !== undefined)
+              throw new Error('use project on its own, without namespace or namespaces')
+            const scope = await projectScopes(timer, project)
+            namespaces = scope.namespaces
+            staleMs = scope.staleMs
+          }
           if (namespaces && namespace !== undefined)
             throw new Error('use either namespace or namespaces, not both')
           if (namespaces && (namespaces.length === 0 || namespaces.length > 8))
@@ -762,7 +851,6 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
           // while the server is unreachable: it is read-only, it is what an
           // agent needs first, and the lead line says so when it happens.
           // `get` and `search` do not allow it, nor does any write.
-          let staleMs: number | null = null
           const pulled = await Promise.all(
             sources.map(async source => {
               try {
@@ -837,10 +925,9 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
           if (ranked.length === 0 && reason === 'no-content-terms') {
             // Nothing was scored, so the below-floor count is 0 and reporting it
             // would claim the corpus was searched and came back empty. It was
-            // not: the query was all function words.
+            // not: the query produced no indexable terms.
             return ok(
-              `(no searchable words in "${bounded(query)}": every term is a function word the ranker ` +
-                `drops, so none of the ${searched} entr${searched === 1 ? 'y' : 'ies'} in ${ns}${staleNote} ` +
+              `(no searchable words in "${bounded(query)}": none of the ${searched} entr${searched === 1 ? 'y' : 'ies'} in ${ns}${staleNote} ` +
                 'was scored. Retry with the distinctive words you expect the entry to contain, ' +
                 'or call memory_list.)',
             )
@@ -977,16 +1064,7 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
       try {
         let body: string
         try {
-          const started = performance.now()
-          let breakdown: PullResult['timings']
-          try {
-            body = await client.entry(ns, key, timing => {
-              breakdown = timing
-            })
-          } finally {
-            timer.read(performance.now() - started, breakdown)
-          }
-          timer.entries = 1
+          body = await entryTimed(timer, ns, key)
         } catch (e) {
           if (e instanceof OpenRecallHttpError) {
             // The server's own `empty`: no manifest, nothing written yet.

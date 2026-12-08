@@ -117,7 +117,8 @@ describe('store factory seam', () => {
     // dropped from the production graph should force a look at this number.
     expect(seen.has(join(root, 'src/mcp/frontmatter-block.ts'))).toBe(true)
     expect(seen.has(join(root, 'src/cli/sync.ts'))).toBe(true)
-    expect(seen.size).toBe(41)
+    expect(seen.has(join(root, 'src/mcp/project-directory.ts'))).toBe(true)
+    expect(seen.size).toBe(42)
     expect([...seen].some(f => f.endsWith('src/store/index.ts'))).toBe(true)
     expect(offenders).toEqual([])
   })

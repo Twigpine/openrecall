@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { OpenRecallProtocolError } from '../client/index.ts'
 import { sha256Hex } from '../src/hash.ts'
 import { makeProjects, projectId, projectNamespace } from '../src/mcp/projects.ts'
 import { rankEntriesDetailed } from '../src/mcp/relevance.ts'
@@ -70,6 +71,21 @@ describe('discoverable project memory', () => {
     expect(store.size).toBe(0)
   })
 
+  test('a refused directory write is reported when registering a new project', async () => {
+    const { client } = scopedClient()
+    client.push = async (namespace, entries) => ({
+      namespace,
+      version: 0,
+      uploaded: [],
+      unchanged: [],
+      deleted: [],
+      skipped: [{ key: Object.keys(entries)[0], reason: 'too_large' }],
+    })
+    const result = await makeProjects(client, 'user:me').open('host/team/alpha')
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain('directory write refused')
+  })
+
   test('independent registrations are discoverable by another agent without touching user facts', async () => {
     const { client, store } = scopedClient()
     const first = makeProjects(client, 'user:me')
@@ -127,6 +143,84 @@ describe('recall across explicit scopes', () => {
     reads.length = 0
     await makeTools(client, shared).recall('release', undefined, 5, [shared, shared])
     expect(reads).toEqual([shared])
+  })
+
+  test('project recall resolves exactly one directory entry before reading the two scopes', async () => {
+    const { client, reads } = scopedClient()
+    const shared = 'user:me/team'
+    const id = 'host/team/alpha'
+    const project = projectNamespace(shared, id)
+    await makeProjects(client, shared).open(id)
+    await client.push(project, { 'decision.md': 'Release through preview.' })
+    const tools = makeTools(client, shared)
+    const lookup = await tools.recall('release', undefined, 1, undefined, 'HOST/TEAM/ALPHA.git/')
+    expect(reads).toEqual([`${shared}/projects`, shared, project])
+    expect(lookup.isError).toBeUndefined()
+    expect(lookup.text).toContain(`### decision.md (${project})`)
+    expect(lookup.text).toEqual(
+      (await tools.recall('release', undefined, 1, [shared, project])).text,
+    )
+  })
+
+  test('unknown, invalid, conflicting and malformed project scopes cannot fall back to shared memory', async () => {
+    const { client, store, reads } = scopedClient()
+    const shared = 'user:me'
+    const catalog = `${shared}/projects`
+    const id = 'host/team/alpha'
+    const tools = makeTools(client, shared)
+    await client.push(shared, { 'shared.md': 'Release through preview.' })
+    for (const result of [
+      await tools.recall('release', undefined, 5, undefined, '../alpha'),
+      await tools.recall('release', shared, 5, undefined, id),
+      await tools.recall('release', undefined, 5, [shared], id),
+    ])
+      expect(result.isError).toBe(true)
+    expect(reads).toEqual([])
+    const missing = await tools.recall('release', undefined, 5, undefined, id)
+    expect(missing.isError).toBe(true)
+    expect(missing.text).toContain('unknown project')
+    expect(store.has(catalog)).toBe(false)
+    await client.push(catalog, {
+      [`${sha256Hex(id)}.json`]: JSON.stringify({ version: 1, id, namespace: 'user:other' }),
+    })
+    const corrupt = await tools.recall('release', undefined, 5, undefined, id)
+    expect(corrupt.isError).toBe(true)
+    expect(corrupt.text).toContain('invalid project directory entry')
+    expect(reads).toEqual([catalog, catalog])
+  })
+
+  test('older servers can resolve registered projects through a catalog pull', async () => {
+    const { client } = scopedClient()
+    const id = 'host/team/alpha'
+    const shared = 'user:me'
+    const ns = projectNamespace(shared, id)
+    await makeProjects(client, shared).open(id)
+    await client.push(ns, { 'release.md': 'Release through preview.' })
+    client.entry = async namespace => {
+      throw new OpenRecallProtocolError('entry', namespace, 'legacy view')
+    }
+    const result = await makeTools(client, shared).recall('release', undefined, 5, undefined, id)
+    expect(result.isError).toBeUndefined()
+    expect(result.text).toContain(`### release.md (${ns})`)
+  })
+
+  test('a named but unreadable legacy catalog record is a read error', async () => {
+    const { client, reads } = scopedClient()
+    const shared = 'user:me'
+    const catalog = `${shared}/projects`
+    const id = 'host/team/alpha'
+    await makeProjects(client, shared).open(id)
+    client.pull = async namespace => {
+      reads.push(namespace)
+      return { namespace, version: 1, entries: {}, updatedAt: {} }
+    }
+    client.entry = async namespace => {
+      throw new OpenRecallProtocolError('entry', namespace, 'legacy view')
+    }
+    const result = await makeTools(client, shared).recall('release', undefined, 5, undefined, id)
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain('unreadable')
+    expect(reads).toEqual([catalog])
   })
 
   test('source identity is preserved without treating namespaces as ranking terms', () => {

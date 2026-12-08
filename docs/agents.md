@@ -50,8 +50,9 @@ responds.
 
 ## Project memory and shared preferences
 
-The agent starts a project task with `memory_projects` to find its existing ID,
-then `memory_project` to register or reopen it. Use a stable repository identity
+An agent that knows the registered project ID can call `memory_recall` with
+`query` and `project` to search shared and project memory together. To discover
+an ID, call `memory_projects`. To register one, call `memory_project`. Use a stable repository identity
 such as `github.com/twigpine/openrecall`, including host and owner. Avoid local
 paths and branch names, which vary across machines and sessions.
 
@@ -61,6 +62,10 @@ that applies everywhere in the shared namespace. `memory_recall` can take both
 as `namespaces: [shared, project]`, producing one ranked, bounded answer with
 the namespace attached to each hit. Follow-up reads and all writes should pass
 their namespace explicitly. Opening a project does not change defaults.
+
+With remote caching enabled, project-ID recall warms an encrypted snapshot of the
+directory and the selected namespaces. A later offline session can use those
+snapshots, and the result reports the age of the oldest snapshot it used.
 
 The directory is encrypted and paginated (`limit` defaults to 20, maximum 50;
 `offset` selects the next page). Other agents see it through the same store and
