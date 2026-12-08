@@ -523,7 +523,7 @@ function clipPassages(text: string, query: string, cap: number): string {
 
   // Start at a sentence or line boundary beyond the visible opening. Keeping
   // the second passage whole avoids clipping a value or a trailing qualifier.
-  const boundary = /(?<=[.!?])\s+|\n+/g
+  const boundary = /(?<=[.!?])\s+|\n+|(?<=[。！？])/g
   boundary.lastIndex = opening.length - 1
   if (!boundary.exec(text)) return opening
   let best = ''
@@ -905,10 +905,9 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
           if (ranked.length === 0 && reason === 'no-content-terms') {
             // Nothing was scored, so the below-floor count is 0 and reporting it
             // would claim the corpus was searched and came back empty. It was
-            // not: the query was all function words.
+            // not: the query produced no indexable terms.
             return ok(
-              `(no searchable words in "${bounded(query)}": every term is a function word the ranker ` +
-                `drops, so none of the ${searched} entr${searched === 1 ? 'y' : 'ies'} in ${ns}${staleNote} ` +
+              `(no searchable words in "${bounded(query)}": none of the ${searched} entr${searched === 1 ? 'y' : 'ies'} in ${ns}${staleNote} ` +
                 'was scored. Retry with the distinctive words you expect the entry to contain, ' +
                 'or call memory_list.)',
             )

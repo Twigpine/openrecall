@@ -89,6 +89,10 @@ MCP server and the memory skill:
 | `memory_project(project)` | register or reopen a stable project memory scope |
 | `memory_projects(limit?, offset?)` | discover projects in the encrypted directory |
 
+Recall matches words in the language of the note. For example, an agent can
+search a Japanese runbook for `確認手順` or a Russian handoff for `резервная копия`.
+Word boundaries and accent normalization are handled locally.
+
 ### Memory across projects
 
 Project tools and multi-namespace recall need `0.2.1` or later.

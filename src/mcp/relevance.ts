@@ -167,7 +167,7 @@ export function stemTerm(term: string): string {
     // `address` are not plurals, and shortening them merges unrelated words.
     if (suffix === 's' && term.endsWith('ss')) continue
     const stem = term.slice(0, -suffix.length) + replacement
-    if (stem.length >= MIN_STEM) return stem
+    if (stem.length >= MIN_STEM) return NON_ASCII.test(term) ? term : stem
   }
   return term
 }
@@ -180,8 +180,47 @@ export function stemTerm(term: string): string {
  */
 const JOINER = /[._:/-]/
 
-/** Every word run of a lowercased string, compounds kept whole. */
-const RUNS = /[a-z0-9]+(?:[._:/-][a-z0-9]+)*/gi
+const NON_ASCII = /[\u0080-\uffff]/
+const UNICODE_RUNS = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[._:/-][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu
+const DICTIONARY_SCRIPT =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u
+const HAN = /\p{Script=Han}/u
+let segmenter: Intl.Segmenter | undefined
+
+/** ASCII-only fields take the original path, including exact identifiers. */
+const ASCII_RUNS = /[a-z0-9]+(?:[._:/-][a-z0-9]+)*/gi
+
+/**
+ * Insert word boundaries in scripts commonly written without spaces. Leave
+ * punctuation joined to its neighbors so an embedded src/mcp.ts stays whole.
+ * When a boundary splits a compound, keep its literal form as a bonus token
+ * just as the ASCII tokenizer does for a path.
+ */
+function wordRuns(s: string, out: string[]): string[] {
+  if (!NON_ASCII.test(s)) return s.match(ASCII_RUNS) ?? []
+  const runs = s.normalize('NFC').match(UNICODE_RUNS) ?? []
+  if (!DICTIONARY_SCRIPT.test(s)) return runs
+  segmenter ??= new Intl.Segmenter('und', { granularity: 'word' })
+  const words: string[] = []
+  for (const run of runs) {
+    if (!DICTIONARY_SCRIPT.test(run)) {
+      words.push(run)
+      continue
+    }
+    let start = 0
+    let previousWord = false
+    for (const part of segmenter.segment(run)) {
+      if (previousWord && part.isWordLike) {
+        words.push(run.slice(start, part.index))
+        start = part.index
+      }
+      previousWord = part.isWordLike === true
+    }
+    if (start > 0 && JOINER.test(run)) out.push(run.toLowerCase())
+    words.push(run.slice(start))
+  }
+  return words
+}
 
 /** A lowercase letter followed by an uppercase one: the seam inside camelCase. */
 const CAMEL = /(?<=[a-z])(?=[A-Z])/
@@ -211,7 +250,7 @@ export function isCompound(token: string): boolean {
  */
 function tokenizeInto(s: string, out: string[], keep: (word: string) => boolean): number {
   let words = 0
-  for (const original of s.match(RUNS) ?? []) {
+  for (const original of wordRuns(s, out)) {
     const lower = original.toLowerCase()
     const compound = JOINER.test(lower)
     if (!compound && !CAMEL.test(original)) {
@@ -238,12 +277,13 @@ function tokenizeInto(s: string, out: string[], keep: (word: string) => boolean)
   return words
 }
 
-const topical = (word: string) => word.length > 1 && !STOP.has(word)
-const anyWord = (word: string) => word.length > 1
+// A single Han character can be a complete word (e.g. 茶, tea).
+const anyWord = (word: string) => word.length > 1 || HAN.test(word)
+const topical = (word: string) => anyWord(word) && !STOP.has(word)
 
 /**
- * Words of `s` as the ranker counts them: lowercased, single characters and
- * function words dropped, each stemmed, compound identifiers kept whole beside
+ * Words of `s` as the ranker counts them: lowercased, short tokens and English
+ * function words filtered, ASCII terms stemmed, compound identifiers kept whole beside
  * their parts. Exported because a second layer needs the same answer to "what
  * is a query term". `tools.ts` picks which region of a hit to show by
  * weighting the query's terms within that entry, and when it derived its own
