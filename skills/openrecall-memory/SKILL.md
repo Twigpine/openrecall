@@ -21,7 +21,12 @@ but don't rely on it; never save credentials, tokens, or keys on purpose.
 
 ## Recall first
 
-For a project task, establish its scope before recalling:
+When the tool advertises a `project` argument and you know the registered ID, call
+`memory_recall(query, project: "github.com/owner/repo")` to search shared and
+project memory in one call. Each hit includes the namespace for follow-up reads.
+An unknown ID leaves the directory untouched.
+
+For older tool versions or to discover or register the project:
 
 1. Call `memory_projects` to find the project's existing ID. Reuse it rather
    than creating an alias. For a new repository, use `host/owner/repo`, for
@@ -139,6 +144,7 @@ same tools. If your agent shows MCP tools by name only until you look them up
 - `memory_save(key, content)` — `key` is a path that mirrors a memory directory
   layout; `content` is markdown. Saving the same `key` overwrites it, unless the entry changed since this session last read it. A stale save is refused and names the keys that moved: read each with `memory_get`, merge, and save again.
 - `memory_recall(query, limit?)` — relevance-ranked entries for a query.
+- `memory_recall(query, project: id, limit?)` — search the configured shared namespace and one registered project by ID. Supply only one of `project`, `namespace`, and `namespaces`.
 - `memory_recall(query, namespaces: [shared, project], limit?)` — one ranked,
   bounded result across up to eight explicit namespaces. Use `namespace` or
   `namespaces`, never both.

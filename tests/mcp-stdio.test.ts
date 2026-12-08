@@ -267,6 +267,20 @@ for (const l of launchers) {
         expect(result).toContain('zircon preview cluster')
         expect(result).not.toContain('forbidden cluster')
         expect(result).toContain(`### prefs.md (${namespace})`)
+        const shortcut = await agentA.callTool({
+          name: 'memory_recall',
+          arguments: { query: 'release', project },
+        })
+        expect(shortcut.isError).toBeFalsy()
+        expect(text(shortcut)).toBe(result)
+        const miss = await agentA.callTool({
+          name: 'memory_recall',
+          arguments: { query: 'release', project: 'github.com/missing/drawstrike' },
+        })
+        expect(miss.isError).toBe(true)
+        expect(text(await agentA.callTool({ name: 'memory_projects', arguments: {} }))).toBe(
+          directory,
+        )
         const shared = text(
           await agentA.callTool({ name: 'memory_recall', arguments: { query: 'release' } }),
         )

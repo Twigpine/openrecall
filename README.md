@@ -107,6 +107,16 @@ The agent can discover and reuse those scopes:
    together with one result limit and size cap. Every hit names its source
    namespace. Include only the projects relevant to the task.
 
+When the `memory_recall` tool advertises a `project` argument, an agent that
+knows the registered ID can search both scopes in one read-only call:
+
+```json
+{"query": "How do we verify a release?", "project": "github.com/twigpine/openrecall"}
+```
+
+An unknown ID returns an error and leaves the directory untouched. Use
+`memory_projects` to check the spelling, or `memory_project` to register a new ID.
+
 Pass the returned namespace explicitly to `memory_save`, `memory_get`,
 `memory_list`, `memory_search`, and `memory_delete`. Opening a project does not
 change defaults or move existing memories. Existing shared memories remain

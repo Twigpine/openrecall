@@ -50,8 +50,9 @@ responds.
 
 ## Project memory and shared preferences
 
-The agent starts a project task with `memory_projects` to find its existing ID,
-then `memory_project` to register or reopen it. Use a stable repository identity
+An agent that knows the registered project ID can call `memory_recall` with
+`query` and `project` to search shared and project memory together. To discover
+an ID, call `memory_projects`. To register one, call `memory_project`. Use a stable repository identity
 such as `github.com/twigpine/openrecall`, including host and owner. Avoid local
 paths and branch names, which vary across machines and sessions.
 

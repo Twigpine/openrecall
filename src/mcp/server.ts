@@ -242,6 +242,14 @@ export function makeServer(binding: ServerBinding): McpServer {
     async ({ key, content, namespace }) => run('memory_save', t => t.save(key, content, namespace)),
   )
 
+  const projectArg = z
+    .string()
+    .min(1)
+    .max(140)
+    .describe(
+      'Stable project ID, e.g. github.com/twigpine/openrecall. Use the same case-insensitive ID on every machine and agent, including the host and owner for repositories. Never supply a local path or credentials.',
+    )
+
   server.registerTool(
     'memory_recall',
     {
@@ -250,6 +258,11 @@ export function makeServer(binding: ServerBinding): McpServer {
         'Search stored memory with a natural-language query. Returns one bounded region per matching entry, ranked: the part of the entry that matches, capped in size, under the entry key, not the entry itself. Any hit marked as a region has more behind it, so call `memory_get` with that key when you need the full entry. If nothing matches you get the number of entries searched and what to do next. Call this before answering when prior context might help.',
       inputSchema: {
         query: z.string().describe('What you want to remember about.'),
+        project: projectArg
+          .optional()
+          .describe(
+            'Registered project ID, e.g. github.com/owner/repo. Search shared and project memory together. Use alone, without namespace or namespaces. An unknown ID returns an error.',
+          ),
         namespace: z.string().optional().describe(`Namespace (default: ${defaultNamespace}).`),
         namespaces: z
           .array(z.string())
@@ -262,8 +275,8 @@ export function makeServer(binding: ServerBinding): McpServer {
         limit: z.number().int().min(1).max(20).optional().describe('Max results (default 5).'),
       },
     },
-    async ({ query, namespace, limit, namespaces }) =>
-      run('memory_recall', t => t.recall(query, namespace, limit, namespaces)),
+    async ({ query, namespace, limit, namespaces, project }) =>
+      run('memory_recall', t => t.recall(query, namespace, limit, namespaces, project)),
   )
 
   server.registerTool(
@@ -271,15 +284,9 @@ export function makeServer(binding: ServerBinding): McpServer {
     {
       title: 'Open a project memory scope',
       description:
-        'Register or reopen a project in the encrypted project directory. Returns stable project and shared namespaces for organizing subsequent tool calls; does not change defaults or move existing entries. Call this at the start of a project task.',
+        'Register or reopen a project in the encrypted project directory. Returns stable project and shared namespaces for organizing subsequent tool calls; does not change defaults or move existing entries. Use this to register a new ID or obtain namespaces for writing.',
       inputSchema: {
-        project: z
-          .string()
-          .min(1)
-          .max(140)
-          .describe(
-            'Stable project ID, e.g. github.com/twigpine/openrecall. Use the same case-insensitive ID on every machine and agent, including the host and owner for repositories. Never supply a local path or credentials.',
-          ),
+        project: projectArg,
       },
     },
     async ({ project }) => runProjects('memory_project', p => p.open(project)),
