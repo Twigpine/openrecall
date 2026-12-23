@@ -12,6 +12,7 @@
 import {
   flattenServerText,
   type OpenRecallClient,
+  OpenRecallDecryptError,
   OpenRecallHttpError,
   OpenRecallProtocolError,
   OpenRecallTimeoutError,
@@ -714,6 +715,25 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
     }
   }
 
+  /** One directory record by key. `{}` when the server says there is no such record. */
+  async function directoryRecord(
+    timer: Timer,
+    catalog: string,
+    key: string,
+  ): Promise<{ body?: string }> {
+    try {
+      return { body: await entryTimed(timer, catalog, key) }
+    } catch (e) {
+      if (
+        e instanceof OpenRecallHttpError &&
+        e.status === 404 &&
+        (e.code === 'empty' || e.code === 'entry_not_found')
+      )
+        return {}
+      throw e
+    }
+  }
+
   async function projectEntry(
     timer: Timer,
     catalog: string,
@@ -721,24 +741,27 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
   ): Promise<{ body?: string; staleMs?: number }> {
     if (!client.hasOfflineMirror) {
       try {
-        return { body: await entryTimed(timer, catalog, key) }
+        return await directoryRecord(timer, catalog, key)
       } catch (e) {
-        if (
-          e instanceof OpenRecallHttpError &&
-          e.status === 404 &&
-          (e.code === 'empty' || e.code === 'entry_not_found')
-        )
-          return {}
         if (!(e instanceof OpenRecallProtocolError)) throw e
       }
     }
     // A mirror is published by a complete pull. Use its normal incremental
-    // refresh online so a later process can resolve the same ID while offline.
+    // refresh online so a later read can resolve the same ID while offline.
     // Older servers without the entry view also use this catalog read.
-    const { entries, version, served } = await pullTimed(timer, catalog, {
-      allowStale: true,
-      observe: false,
-    })
+    let pulled: PullResult
+    try {
+      pulled = await pullTimed(timer, catalog, { allowStale: true, observe: false })
+    } catch (e) {
+      // Another project's record, written under a different passphrase, fails
+      // the whole pull. It says nothing about this one, so read this one alone.
+      // The mirror keeps its last complete snapshot. Refusals and transport
+      // failures are not decrypt errors and still surface.
+      if (client.hasOfflineMirror && e instanceof OpenRecallDecryptError && e.entryKey !== key)
+        return directoryRecord(timer, catalog, key)
+      throw e
+    }
+    const { entries, version, served } = pulled
     const body = Object.hasOwn(entries, key) ? entries[key] : undefined
     if (served?.source === 'mirror') return { body, staleMs: served.staleMs }
     if (

@@ -588,6 +588,60 @@ describe('the incremental pull', () => {
     expect((await recall()).text).toContain('absent from the cached directory')
   })
 
+  test("another project's unreadable registration does not block a readable project", async () => {
+    const shared = 'user:project-mixed-keys'
+    const mine = 'host/team/mine'
+    const theirs = 'host/team/theirs'
+    const catalog = projectCatalog(shared)
+    const ns = projectNamespace(shared, mine)
+    const home = temp()
+    const writer = new OpenRecallClient({ url: base, passphrase: PASSPHRASE })
+    const other = new OpenRecallClient({ url: base, passphrase: 'another-pass' })
+    expect((await makeProjects(writer, shared).open(mine)).isError).toBeUndefined()
+    await writer.push(ns, { 'project.md': 'Release through the orchid preview.' })
+
+    let mode: 'online' | 'offline' | 'refused' = 'online'
+    const recall = (id: string, from = home) =>
+      makeTools(
+        mirrored(base, from, {
+          fetch: async (url, init) => {
+            if (mode === 'offline') throw new TypeError('offline')
+            if (mode === 'refused')
+              return Response.json({ error: { code: 'forbidden' } }, { status: 403 })
+            return fetch(url, init)
+          },
+        }),
+        shared,
+      ).recall('release', undefined, 5, undefined, id)
+    expect((await recall(mine)).text).toContain('orchid preview')
+
+    // The full catalog no longer decrypts under one passphrase.
+    expect((await makeProjects(other, shared).open(theirs)).isError).toBeUndefined()
+    await expect(writer.pull(catalog)).rejects.toBeInstanceOf(OpenRecallDecryptError)
+
+    // With a snapshot on disk, and on a machine that never had one.
+    for (const from of [home, temp()]) {
+      const found = await recall(mine, from)
+      expect(found.isError).toBeUndefined()
+      expect(found.text).toContain(`### project.md (${ns})`)
+      expect(found.text).not.toContain('served from the local cache')
+    }
+
+    // The requested record's own failures stay visible.
+    const unreadable = await recall(theirs)
+    expect(unreadable.isError).toBe(true)
+    expect(unreadable.text).toContain('could not decrypt')
+    expect((await recall('host/team/unknown')).text).toContain('unknown project')
+    mode = 'refused'
+    expect((await recall(mine)).text).toContain('403 forbidden')
+
+    // The last complete snapshot survives the failed refreshes.
+    mode = 'offline'
+    const cached = await recall(mine)
+    expect(cached.text).toContain('served from the local cache')
+    expect(cached.text).toContain('orchid preview')
+  })
+
   test('a malformed live manifest or an unreadable refusal cannot trigger offline recall', async () => {
     const ns = 'user:sync-manifest-shape'
     const home = temp()

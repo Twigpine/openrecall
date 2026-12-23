@@ -64,8 +64,12 @@ the namespace attached to each hit. Follow-up reads and all writes should pass
 their namespace explicitly. Opening a project does not change defaults.
 
 With remote caching enabled, project-ID recall warms an encrypted snapshot of the
-directory and the selected namespaces. A later offline session can use those
-snapshots, and the result reports the age of the oldest snapshot it used.
+directory and the selected namespaces. If connectivity drops after the MCP server
+has started, recall can use those snapshots, and the result reports the age of the
+oldest snapshot it used. Startup itself needs a reachable remote server, so a
+session cannot begin offline. A directory record that your passphrase cannot
+decrypt does not block recall of other projects while you are online, but the
+directory snapshot is not refreshed until every record is readable.
 
 The directory is encrypted and paginated (`limit` defaults to 20, maximum 50;
 `offset` selects the next page). Other agents see it through the same store and
