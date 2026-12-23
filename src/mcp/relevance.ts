@@ -634,6 +634,8 @@ const entryId = (e: { namespace?: string; key: string }) => `${e.namespace ?? ''
 
 /** How deep each ranking is read when two are combined, and the usual damping for doing it. */
 const FUSE_DEPTH = 100
+/** How far down the best keyword answer may be pushed by notes close in meaning. */
+const KEEP_WITHIN = 5
 const FUSE_K = 60
 
 /**
@@ -643,10 +645,19 @@ const FUSE_K = 60
  * fusion), so an exact match keeps its place. When only a clear lead over the
  * runner-up let a weak top hit through, just the entries that cleared the floor
  * vote. When none did, a one-word overlap is noise that would outvote the right
- * note, so meaning decides alone. Entries the keyword floor would have withheld are marked `possible`:
- * meaning always finds a nearest note, and nearest is not the same as relevant.
+ * note, so meaning decides alone. Entries the keyword floor would have withheld
+ * are marked `possible`: meaning always finds a nearest note, and nearest is not
+ * the same as relevant.
+ *
+ * The best keyword answer always stays among the first `limit` results, and the
+ * first KEEP_WITHIN of a longer list, where recall's size cap can't drop it.
  */
-function fuse(scored: ScoredEntry[], kept: ScoredEntry[], meant: ScoredEntry[]): ScoredEntry[] {
+function fuse(
+  scored: ScoredEntry[],
+  kept: ScoredEntry[],
+  meant: ScoredEntry[],
+  limit: number,
+): ScoredEntry[] {
   const strong = (kept[0]?.norm ?? 0) >= FLOORS.TOP_FLOOR
   const votes = new Map<string, number>()
   const byId = new Map<string, ScoredEntry>()
@@ -657,13 +668,17 @@ function fuse(scored: ScoredEntry[], kept: ScoredEntry[], meant: ScoredEntry[]):
       byId.set(entryId(e), e)
     }
   }
+  const ids = [...votes].sort((a, b) => b[1] - a[1]).map(([id]) => id)
+  if (kept[0]) {
+    const last = Math.min(limit, KEEP_WITHIN) - 1
+    const at = ids.indexOf(entryId(kept[0]))
+    if (at > last) ids.splice(last, 0, ...ids.splice(at, 1))
+  }
   const relevant = new Set(kept.map(entryId))
-  return [...votes]
-    .sort((a, b) => b[1] - a[1])
-    .map(([id]) => {
-      const e = byId.get(id) as ScoredEntry
-      return relevant.has(id) ? e : { ...e, possible: true }
-    })
+  return ids.slice(0, limit).map(id => {
+    const e = byId.get(id) as ScoredEntry
+    return relevant.has(id) ? e : { ...e, possible: true }
+  })
 }
 
 /**
@@ -933,7 +948,7 @@ export class RecallIndex {
     const kept = applyFloors(scored)
     const meant = embedder ? RecallIndex.byMeaning(indexes, scored, query, embedder) : []
     if (meant.length > 0) {
-      const results = fuse(scored, kept, meant).slice(0, limit)
+      const results = fuse(scored, kept, meant, limit)
       const relevant = results.filter(r => !r.possible).length
       return {
         results,

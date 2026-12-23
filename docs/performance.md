@@ -245,7 +245,7 @@ Otherwise meaning decides alone. Limit 5, ranker called directly.
 | LongMemEval-S, 470 answerable | a right session in the top five | 446 | 458 |
 | | every needed session in the top five | 390 | 414 |
 | | a right session first | 397 | 409 |
-| Recall fixture, 500 notes, 420 paraphrases | right note in the top five | 33 | 306 |
+| Recall fixture, 500 notes, 420 paraphrases | right note in the top five | 33 | 305 |
 | Recall fixture, 2,000 notes, 420 paraphrases | right note in the top five | 11 | 155 |
 | Recall fixture, 500 notes, 420 direct questions | right note first | 404 | 413 |
 | Recall fixture, 500 notes, 150 unanswerable | returned nothing | 72 | 0 |

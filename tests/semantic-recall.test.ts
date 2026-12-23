@@ -118,6 +118,36 @@ describe('recall by meaning', () => {
     expect(r.results.find(e => e.key === 'winner.md')?.possible).toBeUndefined()
   })
 
+  test('the best keyword answer survives any limit, and the lead says so', async () => {
+    const x = new RecallIndex()
+    const near = Object.fromEntries(
+      Array.from({ length: 12 }, (_, i) => [
+        `near${i}.md`,
+        `Changes ${i}: under 150 lines. zephyr`,
+      ]),
+    )
+    const entries = { ...near, 'answer.md': 'zephyr kestrel quartz' }
+    x.sync(docs(entries))
+    const q = 'zephyr kestrel quartz pieces'
+    expect(RecallIndex.rank([x], q).results[0]?.key).toBe('answer.md')
+    for (const limit of [1, 2, 5, 20]) {
+      const r = RecallIndex.rank([x], q, limit, model)
+      expect(r.results.length).toBeLessThanOrEqual(limit)
+      const at = r.results.findIndex(e => e.key === 'answer.md')
+      expect(at).toBeGreaterThanOrEqual(0)
+      expect(at).toBeLessThan(5)
+      expect(r.results[at]?.possible).toBeUndefined()
+    }
+    const c = {
+      async pull(namespace: string) {
+        return { namespace, version: 1, entries, updatedAt: {} }
+      },
+    } as unknown as MemoryClient
+    const { text } = await makeTools(c, 'user:me', model).recall(q, undefined, 1)
+    expect(text).toStartWith('1 relevant memory')
+    expect(text).toContain('### answer.md')
+  })
+
   test('shows the paragraph that is close, and the close part of a long one', async () => {
     const recall = async (body: string) => {
       const one = {
