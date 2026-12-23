@@ -253,6 +253,22 @@ function cliAdd(bin: string, remove: string[], addPrefix: string[], l: Launch): 
 const HOOK_STATUS = 'Loading OpenRecall memory'
 
 /**
+ * One command string for whichever shell the host uses. On Windows that is Git
+ * Bash, PowerShell or cmd, and hosts do not agree. Forward slashes survive all
+ * three, where bash eats a bare backslash. A quoted executable does not:
+ * PowerShell reads it as text unless `&` comes first, which the others reject.
+ * So an executable whose path needs quotes is started through PowerShell.
+ */
+export function hookCommand(args: string[], platform: NodeJS.Platform = process.platform): string {
+  if (platform !== 'win32') return shellQuote(args)
+  const paths = args.map(a => a.replaceAll('\\', '/'))
+  const plain = (a: string) => /^[\w@+=:,./-]+$/.test(a)
+  if (plain(paths[0] as string)) return paths.map(a => (plain(a) ? a : `"${a}"`)).join(' ')
+  const inner = paths.map(a => `'${a.replaceAll("'", "''")}'`).join(' ')
+  return `powershell -NoProfile -Command "& ${inner}"`
+}
+
+/**
  * Register `openrecall hook session-start` in a Claude-style hooks file, or
  * take it out again when hooks are off. Only our own entry is touched. Resumed
  * and forked sessions are left out because they already hold the text; after a
@@ -260,10 +276,7 @@ const HOOK_STATUS = 'Loading OpenRecall memory'
  */
 function sessionHook(path: string, ctx: Ctx): Action {
   const args = [ctx.launch.command, ...ctx.launch.args.slice(0, -1), 'hook', 'session-start']
-  const command =
-    process.platform === 'win32'
-      ? args.map(a => (/^[\w@+=:,./\\-]+$/.test(a) ? a : `"${a}"`)).join(' ')
-      : shellQuote(args)
+  const command = hookCommand(args)
   const group = {
     matcher: 'startup|clear|compact',
     hooks: [{ type: 'command', command, timeout: 10, statusMessage: HOOK_STATUS }],
@@ -303,9 +316,11 @@ function sessionHook(path: string, ctx: Ctx): Action {
   }
 }
 
-/** With --no-hooks there is nothing to do to a file that does not exist. */
+/** With --no-hooks, a file without our hook is not even parsed. */
 const hookActions = (path: string, ctx: Ctx): Action[] =>
-  ctx.hooks || existsSync(path) ? [sessionHook(path, ctx)] : []
+  ctx.hooks || (existsSync(path) && readFileSync(path, 'utf8').includes(HOOK_STATUS))
+    ? [sessionHook(path, ctx)]
+    : []
 
 /**
  * The first `bin` on env.PATH whose real path `accept`s, resolved through any

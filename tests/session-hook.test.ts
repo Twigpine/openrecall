@@ -12,7 +12,9 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { OpenRecallClient } from '../client/index.ts'
 import { DEADLINE_MS, findProject, MAX_BYTES, parseRemote, renderContext } from '../src/cli/hook.ts'
+import { handleRequest } from '../src/handler.ts'
 import { projectCatalog, projectKey, projectNamespace } from '../src/mcp/project-directory.ts'
 import { NODE, nodeBundle } from './node-bundle.ts'
 import { httpError } from './stub-client.ts'
@@ -35,7 +37,7 @@ describe('which project a folder belongs to', () => {
       'GitHub.com:acme/rocket',
     ])
       expect(`${url} -> ${JSON.stringify(parseRemote(url))}`).toBe(
-        `${url} -> {"host":"github.com","path":"acme/rocket"}`,
+        `${url} -> {"host":"github.com","path":"acme/rocket","ssh":${!url.startsWith('http')}}`,
       )
     for (const local of [
       '/srv/git/rocket.git',
@@ -72,14 +74,46 @@ describe('which project a folder belongs to', () => {
     })
   })
 
-  test('an SSH alias matches on owner/repo, but only when one project fits', async () => {
+  const unresolved = async () => null
+
+  test('a bare SSH alias matches on owner/repo, but only when one project fits', async () => {
     const remote = 'git@work-github:Acme/rocket.git'
-    expect((await findProject(catalog([ID, 'github.com/acme/other']), 'user:me', remote))?.id).toBe(
-      ID,
-    )
-    expect(await findProject(catalog([ID, 'gitlab.com/acme/rocket']), 'user:me', remote)).toBeNull()
+    const find = (ids: string[]) => findProject(catalog(ids), 'user:me', remote, unresolved)
+    expect((await find([ID, 'github.com/acme/other']))?.id).toBe(ID)
+    expect(await find([ID, 'gitlab.com/acme/rocket'])).toBeNull()
     // Not a suffix of a longer path, and never an ID built from the alias.
-    expect(await findProject(catalog(['github.com/x/acme/rocket']), 'user:me', remote)).toBeNull()
+    expect(await find(['github.com/x/acme/rocket'])).toBeNull()
+  })
+
+  test('an alias is replaced by the host it stands for, dotted or not', async () => {
+    for (const alias of ['github.com-work', 'work-github']) {
+      const remote = `git@${alias}:acme/rocket.git`
+      const asked: string[] = []
+      const github = async (name: string) => {
+        asked.push(name)
+        return 'github.com'
+      }
+      // Two projects share the path, so only the real host can tell them apart.
+      const both = catalog([ID, 'gitlab.com/acme/rocket'])
+      expect((await findProject(both, 'user:me', remote, github))?.namespace).toBe(
+        projectNamespace('user:me', ID),
+      )
+      expect(asked).toEqual([alias])
+      expect(await findProject(catalog([]), 'user:me', remote, github)).toEqual({ id: ID })
+      expect(
+        await findProject(catalog(['gitlab.com/acme/rocket']), 'user:me', remote, github),
+      ).toEqual({ id: ID })
+    }
+  })
+
+  test('a registered name is used as written, and https hosts are never looked up', async () => {
+    const never = async () => {
+      throw new Error('looked up')
+    }
+    expect(
+      (await findProject(catalog([ID]), 'user:me', `git@${ID.replace('/', ':')}`, never))?.id,
+    ).toBe(ID)
+    expect(await findProject(catalog([]), 'user:me', `https://${ID}`, never)).toEqual({ id: ID })
   })
 
   test('a refusal is an error, not an unregistered project', async () => {
@@ -117,6 +151,28 @@ describe('what the agent is shown', () => {
     expect(text).toContain(`with project "${ID}"`)
     expect(text).not.toContain('BODY-OF-DEPLOY')
     expect(text.match(/deploy\.md/g)).toHaveLength(1)
+  })
+
+  test('a note whose name is only part of a listed one is still added', () => {
+    const text = renderContext(
+      shared({
+        'MEMORY.md': '- [M](metadata.md)\n- [D](./listed.md)',
+        'data.md': 'x',
+        'listed.md': 'y',
+      }),
+      null,
+    )
+    expect(text).toContain('- data.md')
+    expect(text).not.toContain('- listed.md')
+  })
+
+  test('says how old a cached copy is, taking the older of the two', () => {
+    const text = renderContext(
+      { namespace: 'user:me', notes: { ...notes({ 'a.md': 'x' }), staleMs: 4_000 } },
+      { id: ID, namespace: 'ns:p', notes: { ...notes({ 'b.md': 'x' }), staleMs: 90_000 } },
+    )
+    expect(text).toContain('Served from the local cache, 90s stale')
+    expect(renderContext(shared({ 'a.md': 'x' }), null)).not.toContain('stale')
   })
 
   test('says nothing for an empty memory, and offers an unregistered project otherwise', () => {
@@ -245,9 +301,44 @@ describe.skipIf(!NODE)('as a host runs it', () => {
       const r = await hook(extra)
       expect(`${name}: ${r.code} ${JSON.stringify(r.out)}`).toBe(`${name}: 0 ""`)
       expect(r.err).not.toContain(PASS)
-      if (name !== 'unconfigured') expect(r.err).toContain('session memory not loaded')
+      expect(r.err).toContain('session memory not loaded')
+      if (name === 'unconfigured') expect(r.err).toContain('openrecall init')
     }
   })
+
+  test('a stalled server is answered from the cached copy, with its age', async () => {
+    let stalled = false
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      idleTimeout: 30,
+      fetch: req => (stalled ? new Promise<Response>(() => {}) : handleRequest(req)),
+    })
+    try {
+      const url = `http://127.0.0.1:${server.port}`
+      const shared = 'user:hook'
+      const client = new OpenRecallClient({ url, passphrase: PASS })
+      const namespace = projectNamespace(shared, ID)
+      await client.push(projectCatalog(shared), {
+        [projectKey(ID)]: JSON.stringify({ version: 1, id: ID, namespace }),
+      })
+      await client.push(namespace, { 'deploy.md': 'Ship on Tuesdays.' })
+      await client.push(shared, { 'prefs.md': 'Prefers short answers.' })
+      const remote = { OPENRECALL_URL: url, OPENRECALL_NAMESPACE: shared }
+      const live = await hook(remote)
+      expect(live.out).toContain('- deploy.md')
+      expect(live.out).not.toContain('stale')
+
+      stalled = true
+      const cached = await hook(remote)
+      expect(cached.code).toBe(0)
+      expect(cached.out).toMatch(/Served from the local cache, \d+s stale/)
+      expect(cached.out).toContain('Prefers short answers.')
+      expect(cached.out).toContain('- deploy.md')
+    } finally {
+      server.stop(true)
+    }
+  }, 20_000)
 
   test('a server that never answers is abandoned within the deadline', async () => {
     const open = new Set<{ destroy(): void }>()

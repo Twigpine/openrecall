@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
   globalLauncher,
+  hookCommand,
   type Launch,
   launchCommand,
   PORTABLE_WARNING,
@@ -154,6 +155,27 @@ describe('openrecall setup', () => {
       expect(await setup(['openclaude'])).toBe(true)
       const doc = readJson(join(home, '.openclaude', 'settings.json'))
       expect(doc.hooks.SessionStart[0].hooks[0].command).toEndWith('hook session-start')
+    })
+
+    test('--no-hooks does not parse a file that holds no OpenRecall hook', async () => {
+      stub('claude')
+      mkdirSync(join(home, '.claude'), { recursive: true })
+      writeFileSync(settings(), '{ // not plain JSON')
+      expect(await setup(['claude-code'], false)).toBe(true)
+      expect(readFileSync(settings(), 'utf8')).toBe('{ // not plain JSON')
+    })
+
+    test('the Windows command survives bash, PowerShell and cmd', () => {
+      const win = (...args: string[]) => hookCommand([...args, 'hook', 'session-start'], 'win32')
+      expect(win('C:\\node\\node.exe', 'C:\\Users\\me\\openrecall.js')).toBe(
+        'C:/node/node.exe C:/Users/me/openrecall.js hook session-start',
+      )
+      expect(win('C:\\node\\node.exe', 'C:\\Users\\A B\\openrecall.js')).toBe(
+        'C:/node/node.exe "C:/Users/A B/openrecall.js" hook session-start',
+      )
+      expect(win('C:\\Program Files\\nodejs\\node.exe', "C:\\Users\\O'B\\openrecall.js")).toBe(
+        `powershell -NoProfile -Command "& 'C:/Program Files/nodejs/node.exe' 'C:/Users/O''B/openrecall.js' 'hook' 'session-start'"`,
+      )
     })
 
     test('codex gets hooks.json and is told about the approval step', async () => {

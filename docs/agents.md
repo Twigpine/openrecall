@@ -83,8 +83,9 @@ so the agent begins with your memory instead of having to ask for it. The hook
 runs `openrecall hook session-start`, which prints:
 
 - the memory index of the current project, found from the repository's `origin`
-  remote (an SSH alias such as `git@work-github:owner/repo` is matched on
-  `owner/repo` when exactly one registered project fits);
+  remote. An SSH alias such as `git@work-github:owner/repo` is looked up in your
+  own ssh config, or matched on `owner/repo` when exactly one registered project
+  fits;
 - the index of your shared memory, plus short shared notes in full while there
   is room.
 
@@ -94,17 +95,23 @@ runs `openrecall hook session-start`, which prints:
 - **When.** On a new session and after a clear or a compaction. Resumed
   sessions already hold the text.
 - **It only reads.** An unregistered repository is named so the agent can
-  register it; nothing is written.
-- **It can't block a session.** Any failure, including a wrong passphrase or an
-  unreachable server, prints nothing, and it gives up after 5 seconds. Run
+  register it; nothing is written. It is not named when your shared memory is
+  empty or unreadable, or when the remote's host is an alias that can't be
+  resolved.
+- **It can't block a session.** A failure such as a wrong passphrase prints
+  nothing, and it gives up after 5 seconds. Run
   `echo '{}' | openrecall hook session-start` to see the reason.
+- **Offline.** With a remote store, a server that is unreachable or takes longer
+  than about 2 seconds is answered from the encrypted local cache, and the text
+  says how old it is. Without a cached copy nothing is printed.
 - **Privacy.** Notes are decrypted on your machine and go to the agent's model,
   as they do when the agent calls `memory_recall`. The difference is that this
   happens in every session.
 - **Codex asks first.** It runs a new or changed hook only after you approve it
   under `/hooks`.
 - **Turning it off.** `openrecall setup <agent> --write --no-hooks` removes it
-  and keeps the MCP server.
+  and keeps the MCP server. Pass `--no-hooks` on every later `setup --write` too,
+  or setup adds the hook again.
 
 The [plugin](#claude-code-and-openclaude-plugin) does not include the hook.
 
