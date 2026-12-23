@@ -107,7 +107,7 @@ const SSH_OVER_443: Record<string, string> = {
 /** The host an SSH name stands for in the user's own ssh config, or null. Connects to nothing. */
 function sshHost(name: string): Promise<string | null> {
   return new Promise(done => {
-    execFile('ssh', ['-G', '--', name], { timeout: 1_000, windowsHide: true }, (err, stdout) => {
+    execFile('ssh', ['-G', '--', name], { timeout: 500, windowsHide: true }, (err, stdout) => {
       const host = err ? undefined : /^hostname (\S+)$/m.exec(stdout)?.[1]?.toLowerCase()
       done(host ? (SSH_OVER_443[host] ?? host) : null)
     })
@@ -174,26 +174,40 @@ export async function findProject(
   const written = idFor(parsed.host)
   if (!written) return null
   const dotted = parsed.host.includes('.')
+  // With a mirror every lookup is a pull of the whole directory. One is enough,
+  // and against a stalled server a second would use up the time to read notes.
+  let pulled: ReturnType<Client['pull']> | undefined
+  const catalog: Client = client.hasOfflineMirror
+    ? {
+        hasOfflineMirror: true,
+        entry: (ns, key) => client.entry(ns, key),
+        pull: (ns, opts) => {
+          pulled ??= client.pull(ns, opts)
+          return pulled
+        },
+      }
+    : client
   if (dotted) {
-    const direct = await registered(client, shared, written)
+    const direct = await registered(catalog, shared, written)
     if (direct) return direct
   }
   const real = parsed.ssh ? await resolveHost(parsed.host) : null
   const resolved = real && real !== parsed.host && real.includes('.') ? idFor(real) : null
   if (resolved) {
-    const found = await registered(client, shared, resolved)
+    const found = await registered(catalog, shared, resolved)
     if (found) return found
   }
   if (dotted) return { id: resolved ?? written }
 
-  const { entries } = await client.pull(projectCatalog(shared), { allowStale: true })
+  const { entries } = await catalog.pull(projectCatalog(shared), { allowStale: true })
   const suffix = written.slice(written.indexOf('/'))
   const fits: Project[] = []
   for (const [key, content] of Object.entries(entries)) {
     try {
       const record = readProjectRecord(shared, key, content)
       if (record.id === written) return record
-      if (record.id.slice(record.id.indexOf('/')) === suffix) fits.push(record)
+      // Only an SSH host can be an alias; any other name is a different server.
+      if (parsed.ssh && record.id.slice(record.id.indexOf('/')) === suffix) fits.push(record)
     } catch {
       // One bad record says nothing about the others.
     }

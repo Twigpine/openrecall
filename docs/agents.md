@@ -96,8 +96,9 @@ runs `openrecall hook session-start`, which prints:
   sessions already hold the text.
 - **It only reads.** An unregistered repository is named so the agent can
   register it; nothing is written. It is not named when your shared memory is
-  empty or unreadable, or when the remote's host is an alias that can't be
-  resolved.
+  empty or unreadable, or when its host is an alias without a dot that can't be
+  resolved. A dotted alias that can't be resolved is named as written, so check
+  the ID before you register it.
 - **It can't block a session.** A failure such as a wrong passphrase prints
   nothing, and it gives up after 5 seconds. Run
   `echo '{}' | openrecall hook session-start` to see the reason.

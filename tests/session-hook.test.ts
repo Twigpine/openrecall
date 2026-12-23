@@ -8,7 +8,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -104,6 +104,11 @@ describe('which project a folder belongs to', () => {
         await findProject(catalog(['gitlab.com/acme/rocket']), 'user:me', remote, github),
       ).toEqual({ id: ID })
     }
+  })
+
+  test('an http host without a dot is a server, not an alias', async () => {
+    const local = 'http://localhost:3000/acme/rocket.git'
+    expect(await findProject(catalog([ID]), 'user:me', local, unresolved)).toBeNull()
   })
 
   test('a registered name is used as written, and https hosts are never looked up', async () => {
@@ -223,6 +228,10 @@ describe.skipIf(!NODE)('as a host runs it', () => {
     ...extra,
   })
 
+  const ORIGIN = 'git@gh-alias:acme/rocket.git'
+  const setOrigin = (url: string) =>
+    expect(Bun.spawnSync(['git', '-C', repo, 'remote', 'set-url', 'origin', url]).exitCode).toBe(0)
+
   async function hook(extra?: Record<string, string>, stdin?: string) {
     const p = Bun.spawn([NODE as string, cli, 'hook', 'session-start'], {
       env: envFor(extra),
@@ -246,7 +255,7 @@ describe.skipIf(!NODE)('as a host runs it', () => {
     mkdirSync(repo, { recursive: true })
     for (const a of [
       ['init', '-q'],
-      ['remote', 'add', 'origin', `git@gh-alias:acme/rocket.git`],
+      ['remote', 'add', 'origin', ORIGIN],
     ])
       expect(Bun.spawnSync(['git', '-C', repo, ...a]).exitCode).toBe(0)
     // Seeded from a child: local mode binds this process's one store, and the
@@ -330,15 +339,31 @@ describe.skipIf(!NODE)('as a host runs it', () => {
       expect(live.out).not.toContain('stale')
 
       stalled = true
-      const cached = await hook(remote)
-      expect(cached.code).toBe(0)
-      expect(cached.out).toMatch(/Served from the local cache, \d+s stale/)
-      expect(cached.out).toContain('Prefers short answers.')
-      expect(cached.out).toContain('- deploy.md')
+      // The second host is registered under another name, so it takes two lookups.
+      for (const url of [undefined, 'ssh://git@ssh.github.com:443/acme/rocket.git']) {
+        if (url) setOrigin(url)
+        const cached = await hook(remote)
+        expect(cached.code).toBe(0)
+        expect(cached.out).toMatch(/Served from the local cache, \d+s stale/)
+        expect(cached.out).toContain('Prefers short answers.')
+        expect(cached.out).toContain('- deploy.md')
+      }
     } finally {
+      setOrigin(ORIGIN)
       server.stop(true)
     }
-  }, 20_000)
+  }, 30_000)
+
+  test('a broken config file is reported without quoting it', async () => {
+    const broken = join(root, 'broken')
+    mkdirSync(broken)
+    writeFileSync(join(broken, 'config.json'), '{"passphrase": fake-secret-words}')
+    const r = await hook({ OPENRECALL_HOME: broken })
+    expect(r.code).toBe(0)
+    expect(r.out).toBe('')
+    expect(r.err).toContain('config.json is not valid JSON')
+    expect(r.err).not.toContain('secret')
+  })
 
   test('a server that never answers is abandoned within the deadline', async () => {
     const open = new Set<{ destroy(): void }>()
