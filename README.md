@@ -89,6 +89,10 @@ MCP server and the memory skill:
 | `memory_project(project)` | register or reopen a stable project memory scope |
 | `memory_projects(limit?, offset?)` | discover projects in the encrypted directory |
 
+Recall matches words in the language of the note. For example, an agent can
+search a Japanese runbook for `確認手順` or a Russian handoff for `резервная копия`.
+Word boundaries and accent normalization are handled locally.
+
 ### Memory across projects
 
 Project tools and multi-namespace recall need `0.2.1` or later.
@@ -106,6 +110,16 @@ The agent can discover and reuse those scopes:
 3. `memory_recall` accepts `namespaces: [shared, project]` to rank both scopes
    together with one result limit and size cap. Every hit names its source
    namespace. Include only the projects relevant to the task.
+
+When the `memory_recall` tool advertises a `project` argument, an agent that
+knows the registered ID can search both scopes in one read-only call:
+
+```json
+{"query": "How do we verify a release?", "project": "github.com/twigpine/openrecall"}
+```
+
+An unknown ID returns an error and leaves the directory untouched. Use
+`memory_projects` to check the spelling, or `memory_project` to register a new ID.
 
 Pass the returned namespace explicitly to `memory_save`, `memory_get`,
 `memory_list`, `memory_search`, and `memory_delete`. Opening a project does not

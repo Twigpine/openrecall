@@ -46,6 +46,8 @@ import { LOCAL_ORIGIN, localFetch } from '../src/cli/local.ts'
 import { cacheDir, FsMirror } from '../src/cli/mirror.ts'
 import { resolveSettings } from '../src/cli/settings.ts'
 import { encodeFrames } from '../src/frames.ts'
+import { projectCatalog, projectKey, projectNamespace } from '../src/mcp/project-directory.ts'
+import { makeProjects } from '../src/mcp/projects.ts'
 import { makeTools } from '../src/mcp/tools.ts'
 import { namespaceSlug } from '../src/namespace.ts'
 import { _reset } from '../src/ratelimit.ts'
@@ -521,6 +523,123 @@ describe('the incremental pull', () => {
     const got = await tools.get('a.md')
     expect(got.isError).toBe(true)
     expect(got.text).not.toContain('alpha')
+  })
+
+  test('project recall validates mirrored registrations across restarts and respects live changes', async () => {
+    const shared = 'user:project-offline'
+    const project = 'host/team/offline'
+    const catalog = projectCatalog(shared)
+    const ns = projectNamespace(shared, project)
+    const key = projectKey(project)
+    const home = temp()
+    const writer = new OpenRecallClient({ url: base, passphrase: PASSPHRASE })
+    expect((await makeProjects(writer, shared).open(project)).isError).toBeUndefined()
+    await writer.push(shared, { 'shared.md': 'Release notes name the reviewer.' })
+    await writer.push(ns, { 'project.md': 'Release through the orchid preview.' })
+
+    let disconnected = false
+    let refused = false
+    const attempts: string[] = []
+    const restart = () =>
+      makeTools(
+        mirrored(base, home, {
+          fetch: async (url, init) => {
+            const target = decodeURIComponent(new URL(url).pathname.split('/').pop()!)
+            attempts.push(target)
+            if (refused) return Response.json({ error: { code: 'forbidden' } }, { status: 403 })
+            if (disconnected) throw new TypeError('offline')
+            return fetch(url, init)
+          },
+        }),
+        shared,
+      )
+    const recall = (id = project) => restart().recall('release', undefined, 5, undefined, id)
+
+    expect((await recall()).text).toContain('orchid preview')
+    disconnected = true
+    const cached = await recall()
+    expect(cached.isError).toBeUndefined()
+    expect(cached.text).toContain('served from the local cache')
+    expect(cached.text).toContain(`### shared.md (${shared})`)
+    expect(cached.text).toContain(`### project.md (${ns})`)
+    attempts.length = 0
+    expect((await recall('host/team/unknown')).text).toContain('absent from the cached directory')
+    expect(attempts).toEqual([catalog])
+
+    disconnected = false
+    refused = true
+    expect((await recall()).text).toContain('403 forbidden')
+    refused = false
+    await writer.push(catalog, {
+      [key]: JSON.stringify({ version: 1, id: project, namespace: 'user:other' }),
+    })
+    for (const offline of [false, true]) {
+      disconnected = offline
+      attempts.length = 0
+      const invalid = await recall()
+      expect(invalid.isError).toBe(true)
+      expect(invalid.text).toContain('invalid project directory entry')
+      expect(attempts.every(target => target === catalog)).toBe(true)
+    }
+    disconnected = false
+    await writer.delete(catalog, key)
+    expect((await recall()).text).toContain('unknown project')
+    disconnected = true
+    expect((await recall()).text).toContain('absent from the cached directory')
+  })
+
+  test("another project's unreadable registration does not block a readable project", async () => {
+    const shared = 'user:project-mixed-keys'
+    const mine = 'host/team/mine'
+    const theirs = 'host/team/theirs'
+    const catalog = projectCatalog(shared)
+    const ns = projectNamespace(shared, mine)
+    const home = temp()
+    const writer = new OpenRecallClient({ url: base, passphrase: PASSPHRASE })
+    const other = new OpenRecallClient({ url: base, passphrase: 'another-pass' })
+    expect((await makeProjects(writer, shared).open(mine)).isError).toBeUndefined()
+    await writer.push(ns, { 'project.md': 'Release through the orchid preview.' })
+
+    let mode: 'online' | 'offline' | 'refused' = 'online'
+    const recall = (id: string, from = home) =>
+      makeTools(
+        mirrored(base, from, {
+          fetch: async (url, init) => {
+            if (mode === 'offline') throw new TypeError('offline')
+            if (mode === 'refused')
+              return Response.json({ error: { code: 'forbidden' } }, { status: 403 })
+            return fetch(url, init)
+          },
+        }),
+        shared,
+      ).recall('release', undefined, 5, undefined, id)
+    expect((await recall(mine)).text).toContain('orchid preview')
+
+    // The full catalog no longer decrypts under one passphrase.
+    expect((await makeProjects(other, shared).open(theirs)).isError).toBeUndefined()
+    await expect(writer.pull(catalog)).rejects.toBeInstanceOf(OpenRecallDecryptError)
+
+    // With a snapshot on disk, and on a machine that never had one.
+    for (const from of [home, temp()]) {
+      const found = await recall(mine, from)
+      expect(found.isError).toBeUndefined()
+      expect(found.text).toContain(`### project.md (${ns})`)
+      expect(found.text).not.toContain('served from the local cache')
+    }
+
+    // The requested record's own failures stay visible.
+    const unreadable = await recall(theirs)
+    expect(unreadable.isError).toBe(true)
+    expect(unreadable.text).toContain('could not decrypt')
+    expect((await recall('host/team/unknown')).text).toContain('unknown project')
+    mode = 'refused'
+    expect((await recall(mine)).text).toContain('403 forbidden')
+
+    // The last complete snapshot survives the failed refreshes.
+    mode = 'offline'
+    const cached = await recall(mine)
+    expect(cached.text).toContain('served from the local cache')
+    expect(cached.text).toContain('orchid preview')
   })
 
   test('a malformed live manifest or an unreadable refusal cannot trigger offline recall', async () => {

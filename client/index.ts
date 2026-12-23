@@ -569,6 +569,11 @@ export class OpenRecallClient {
     }
   }
 
+  /** Recall can warm and later read a complete ciphertext snapshot of a namespace. */
+  get hasOfflineMirror(): boolean {
+    return this.mirror !== undefined
+  }
+
   private endpoint(namespace: string): string {
     return `${this.url}/api/memory/${encodeURIComponent(namespace)}`
   }

@@ -4,37 +4,19 @@
  * which GUI clients often start outside the user's working project.
  */
 
-import { sha256Hex } from '../hash.ts'
-import { validateNamespace } from '../namespace.ts'
+import {
+  projectCatalog,
+  projectId,
+  projectKey,
+  projectNamespace,
+  readProjectRecord,
+} from './project-directory.ts'
 import { bounded, denial, type MemoryClient, type ToolResult } from './tools.ts'
 
-export function projectId(value: string): string {
-  const id = value
-    .trim()
-    .toLowerCase()
-    .replace(/\/$/, '')
-    .replace(/\.git$/, '')
-  if (
-    !/^[a-z0-9][a-z0-9._/-]{0,127}$/.test(id) ||
-    id.includes('..') ||
-    id.includes('//') ||
-    id.endsWith('/')
-  )
-    throw new Error(
-      'use a stable project ID such as github.com/owner/repo; ' +
-        'IDs are case-insensitive and must not contain credentials or local paths',
-    )
-  return id
-}
-
-export function projectNamespace(sharedNamespace: string, id: string): string {
-  return validateNamespace(
-    `${validateNamespace(sharedNamespace)}/projects/${sha256Hex(projectId(id))}`,
-  )
-}
+export { projectId, projectNamespace } from './project-directory.ts'
 
 export function makeProjects(client: MemoryClient, sharedNamespace: string) {
-  const catalog = () => validateNamespace(`${validateNamespace(sharedNamespace)}/projects`)
+  const catalog = () => projectCatalog(sharedNamespace)
 
   return {
     async open(project: string): Promise<ToolResult> {
@@ -43,9 +25,12 @@ export function makeProjects(client: MemoryClient, sharedNamespace: string) {
         const namespace = projectNamespace(sharedNamespace, id)
         // One entry per project, so independent registrations cannot overwrite
         // a shared catalog file. Identical registrations are unchanged writes.
-        await client.push(catalog(), {
-          [`${sha256Hex(id)}.json`]: JSON.stringify({ version: 1, id, namespace }),
+        const key = projectKey(id)
+        const result = await client.push(catalog(), {
+          [key]: JSON.stringify({ version: 1, id, namespace }),
         })
+        const refused = result.skipped?.find(entry => entry.key === key)
+        if (refused) throw new Error(`directory write refused: ${bounded(refused.reason)}`)
         return {
           text:
             `Project: ${id}\nProject namespace: ${namespace}\nShared namespace: ${sharedNamespace}\n\n` +
@@ -77,18 +62,7 @@ export function makeProjects(client: MemoryClient, sharedNamespace: string) {
         let invalid = 0
         for (const [key, content] of Object.entries(entries)) {
           try {
-            const record: unknown = JSON.parse(content)
-            if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error()
-            const { version, id, namespace } = record as Record<string, unknown>
-            if (
-              version !== 1 ||
-              typeof id !== 'string' ||
-              id !== projectId(id) ||
-              key !== `${sha256Hex(id)}.json` ||
-              namespace !== projectNamespace(sharedNamespace, id)
-            )
-              throw new Error()
-            projects.push({ id, namespace })
+            projects.push(readProjectRecord(sharedNamespace, key, content))
           } catch {
             invalid++
           }

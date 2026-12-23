@@ -30,9 +30,9 @@ export function loadMemoryGuide(): string {
 /** One-paragraph version embedded in the MCP server `instructions`. */
 export const SHORT_INSTRUCTIONS =
   'You have durable, end-to-end-encrypted memory via these tools. For a project task, ' +
-  'call memory_projects to find its existing ID, then memory_project with a stable ' +
-  'ID such as github.com/owner/repo. Recall from the returned shared and project ' +
-  'namespaces together using memory_recall(namespaces: [...]). Save project facts ' +
+  'call memory_recall with query and project (the registered ID, e.g. github.com/owner/repo) ' +
+  'to search shared and project memory together. Use memory_projects to discover IDs ' +
+  'and memory_project to register a project or obtain its namespaces. Save project facts ' +
   'in the project namespace and user preferences in the shared namespace; opening ' +
   'a project does not change tool defaults. At the start of any task, call memory_recall ' +
   'to retrieve what you already know about this ' +
