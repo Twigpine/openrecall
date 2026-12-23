@@ -201,7 +201,7 @@ type Action =
   | { kind: 'manual'; text: string }
   | { kind: 'note'; text: string }
 
-type Ctx = { env: Env; home: string; launch: Launch; settings: Settings }
+type Ctx = { env: Env; home: string; launch: Launch; settings: Settings; hooks: boolean }
 
 export type Agent = {
   id: string
@@ -248,6 +248,79 @@ function cliAdd(bin: string, remove: string[], addPrefix: string[], l: Launch): 
     add: [...addPrefix, SERVER_NAME, '--', l.command, ...l.args],
   }
 }
+
+/** How `setup` finds its own hook again; the command changes with every reinstall. */
+const HOOK_STATUS = 'Loading OpenRecall memory'
+
+/**
+ * One command string for whichever shell the host uses. On Windows that is Git
+ * Bash, PowerShell or cmd, and hosts do not agree. Forward slashes survive all
+ * three, where bash eats a bare backslash. A quoted executable does not:
+ * PowerShell reads it as text unless `&` comes first, which the others reject.
+ * So an executable whose path needs quotes is started through PowerShell.
+ */
+export function hookCommand(args: string[], platform: NodeJS.Platform = process.platform): string {
+  if (platform !== 'win32') return shellQuote(args)
+  const paths = args.map(a => a.replaceAll('\\', '/'))
+  const plain = (a: string) => /^[\w@+=:,./-]+$/.test(a)
+  if (plain(paths[0] as string)) return paths.map(a => (plain(a) ? a : `"${a}"`)).join(' ')
+  const inner = paths.map(a => `'${a.replaceAll("'", "''")}'`).join(' ')
+  return `powershell -NoProfile -Command "& ${inner}"`
+}
+
+/**
+ * Register `openrecall hook session-start` in a Claude-style hooks file, or
+ * take it out again when hooks are off. Only our own entry is touched. Resumed
+ * and forked sessions are left out because they already hold the text; after a
+ * clear or a compaction it is gone, so those load it again.
+ */
+function sessionHook(path: string, ctx: Ctx): Action {
+  const args = [ctx.launch.command, ...ctx.launch.args.slice(0, -1), 'hook', 'session-start']
+  const command = hookCommand(args)
+  const group = {
+    matcher: 'startup|clear|compact',
+    hooks: [{ type: 'command', command, timeout: 10, statusMessage: HOOK_STATUS }],
+  }
+  const ours = (h: unknown) =>
+    !!h && typeof h === 'object' && (h as Json).statusMessage === HOOK_STATUS
+  return {
+    kind: 'json',
+    path,
+    what: ctx.hooks ? 'session-start hook' : 'hooks without OpenRecall (--no-hooks)',
+    snippet: ctx.hooks ? { hooks: { SessionStart: [group] } } : {},
+    apply: doc => {
+      const hooks = doc.hooks ?? {}
+      if (typeof hooks !== 'object' || Array.isArray(hooks))
+        throw new Error('"hooks" is not an object')
+      const before = (hooks as Json).SessionStart ?? []
+      if (!Array.isArray(before)) throw new Error('"hooks.SessionStart" is not a list')
+      const after: unknown[] = []
+      for (const g of before) {
+        const list = g && typeof g === 'object' ? (g as Json).hooks : undefined
+        if (!Array.isArray(list) || !list.some(ours)) {
+          after.push(g)
+          continue
+        }
+        const rest = list.filter(h => !ours(h))
+        if (rest.length) after.push({ ...(g as Json), hooks: rest })
+      }
+      if (ctx.hooks) after.push(group)
+      if (JSON.stringify(after) === JSON.stringify(before)) return false
+      const next = { ...(hooks as Json) }
+      if (after.length) next.SessionStart = after
+      else delete next.SessionStart
+      if (Object.keys(next).length) doc.hooks = next
+      else delete doc.hooks
+      return true
+    },
+  }
+}
+
+/** With --no-hooks, a file without our hook is not even parsed. */
+const hookActions = (path: string, ctx: Ctx): Action[] =>
+  ctx.hooks || (existsSync(path) && readFileSync(path, 'utf8').includes(HOOK_STATUS))
+    ? [sessionHook(path, ctx)]
+    : []
 
 /**
  * The first `bin` on env.PATH whose real path `accept`s, resolved through any
@@ -304,6 +377,10 @@ export const AGENTS: Agent[] = [
         kind: 'skill',
         dir: join(ctx.env.CLAUDE_CONFIG_DIR || join(ctx.home, '.claude'), 'skills'),
       },
+      ...hookActions(
+        join(ctx.env.CLAUDE_CONFIG_DIR || join(ctx.home, '.claude'), 'settings.json'),
+        ctx,
+      ),
     ],
   },
   {
@@ -368,6 +445,10 @@ export const AGENTS: Agent[] = [
       ),
       // OpenClaude reads ~/.agents/skills by default (shared with Zero).
       { kind: 'skill', dir: sharedSkills(ctx) },
+      ...hookActions(
+        join(ctx.env.OPENCLAUDE_CONFIG_DIR || join(ctx.home, '.openclaude'), 'settings.json'),
+        ctx,
+      ),
     ],
   },
   {
@@ -378,6 +459,15 @@ export const AGENTS: Agent[] = [
     plan: ctx => [
       cliAdd('codex', ['mcp', 'remove'], ['mcp', 'add'], ctx.launch),
       { kind: 'skill', dir: join(ctx.env.CODEX_HOME || join(ctx.home, '.codex'), 'skills') },
+      ...hookActions(join(ctx.env.CODEX_HOME || join(ctx.home, '.codex'), 'hooks.json'), ctx),
+      ...(ctx.hooks
+        ? [
+            {
+              kind: 'note',
+              text: 'Codex runs a new or changed hook only after you approve it: open /hooks in Codex once.',
+            } as const,
+          ]
+        : []),
     ],
   },
   {
@@ -608,6 +698,8 @@ export type SetupOptions = {
   launcher?: string
   /** Alias for `launcher: 'npx'`. */
   npx?: boolean
+  /** `false` leaves the session-start hook out, and removes one set up before. */
+  hooks?: boolean
   env?: Env
   /** Use this launch as is (tests). */
   launch?: Launch
@@ -624,7 +716,7 @@ export async function runSetup(names: string[], opts: SetupOptions = {}): Promis
     ? { launch: opts.launch, reason: isPortable(opts.launch) ? 'portable' : 'pinned', warnings: [] }
     : launchCommand({ launcher: opts.launcher, npx: opts.npx, env })
   const { launch } = chosen
-  const ctx: Ctx = { env, home, launch, settings }
+  const ctx: Ctx = { env, home, launch, settings, hooks: opts.hooks !== false }
 
   if (names.length === 0) {
     out('Agents OpenRecall can connect (✓ = found on this machine):\n')

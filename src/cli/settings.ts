@@ -147,8 +147,10 @@ export function readConfigFile(path: string): ConfigFile {
   let parsed: unknown
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8'))
-  } catch (err) {
-    throw new Error(`${path} is not valid JSON: ${(err as Error).message}`)
+  } catch {
+    // The parser's own message quotes the text around the mistake, and this
+    // file can hold the passphrase.
+    throw new Error(`${path} is not valid JSON; check its syntax`)
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`${path} must contain a JSON object`)
