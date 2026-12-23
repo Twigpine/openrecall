@@ -76,6 +76,33 @@ The directory is encrypted and paginated (`limit` defaults to 20, maximum 50;
 passphrase. Local stores on different machines remain separate until synced
 to the same remote store. Existing entries are left in their original scopes.
 
+## Matching by meaning
+
+Recall matches words. A question worded differently from the note, such as
+"split work into smaller pieces" for a note about keeping pull requests under
+150 lines, can miss it. To match by meaning as well:
+
+```bash
+openrecall semantic on    # downloads a 30 MB model once, then restart your agents
+openrecall semantic off
+```
+
+**Details:**
+- **It runs on your machine.** The model is a lookup table read by OpenRecall
+  itself, with no extra runtime. The one download comes from huggingface.co, is
+  pinned to a revision and checked against a SHA-256. It contains nothing about
+  you or your memory.
+- **Vectors stay in memory.** They can reveal what a note says, so they are
+  never written to disk or sent to a server.
+- **Weaker hits are labelled.** There is always a nearest note, so recall no
+  longer comes back empty when nothing fits. Notes found by meaning alone are
+  marked `[possible match]`.
+- **English only.** A question containing letters from another script uses
+  keywords, as before.
+- **If the model is missing,** recall uses keywords and the server log says so.
+
+See [performance](performance.md#matching-by-meaning) for measurements.
+
 ## What `setup` does for each agent
 
 | Agent | Registers the MCP server | Teaches the memory discipline |

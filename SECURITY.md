@@ -55,6 +55,11 @@ an unchanged namespace cost one bodyless request, and lets a recall be
 answered from disk when the server cannot be reached (the result says so).
 The server still sees only ciphertext. `OPENRECALL_CACHE=off` turns it off.
 
+With `openrecall semantic on`, the client also computes meaning vectors from
+decrypted notes. They stay in the process's memory and are never stored or sent.
+Turning it on downloads a public model from huggingface.co once, at a pinned
+revision and verified by SHA-256; the request carries no memory content.
+
 **The server can see:** namespace ids, entry keys (paths), ciphertext blobs,
 ciphertext byte sizes and hashes, and timestamps. **The server cannot see:**
 memory plaintext, your passphrase, or the derived key.

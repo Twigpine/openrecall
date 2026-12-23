@@ -21,6 +21,7 @@ import {
 } from '../../client/index.ts'
 import { SecretFoundError } from '../../client/secretscan.ts'
 import { validateNamespace } from '../namespace.ts'
+import type { Embedder } from './embed.ts'
 import { projectCatalog, projectId, projectKey, readProjectRecord } from './project-directory.ts'
 import {
   type IndexDoc,
@@ -634,7 +635,11 @@ function fnv1a(s: string): string {
  */
 const MAX_INDEXED_NAMESPACES = 16
 
-export function makeTools(client: MemoryClient, defaultNamespace: string) {
+export function makeTools(
+  client: MemoryClient,
+  defaultNamespace: string,
+  embedder: Embedder | null = null,
+) {
   const nsOf = (ns?: string) => (ns?.trim() ? ns.trim() : defaultNamespace)
 
   /**
@@ -929,6 +934,7 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
               }),
               query,
               limit,
+              embedder,
             ),
           )
           if (ranked.length === 0 && searched === 0) {
@@ -986,8 +992,16 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
           // the tail is present and its count is as wide as it can get) because
           // both lengths depend on numbers that are only known once the loop that
           // spends the budget has finished.
-          const leadFor = (n: number) =>
-            `${n} relevant memor${n === 1 ? 'y' : 'ies'} from ${ns}${staleNote}:\n\n`
+          //
+          // A hit found by meaning alone is the nearest note, not necessarily an
+          // answer, so it is never counted as relevant and says so on itself.
+          const anyRelevant = ranked.some(r => !r.possible)
+          const leadFor = (n: number, possible = n) =>
+            (anyRelevant
+              ? `${n - possible} relevant memor${n - possible === 1 ? 'y' : 'ies'}` +
+                (possible ? ` and ${possible} possible match${possible === 1 ? '' : 'es'}` : '')
+              : `No strong match. ${n} possible match${n === 1 ? '' : 'es'} by meaning, which may be unrelated,`) +
+            ` from ${ns}${staleNote}:\n\n`
           // Two different reasons a relevant entry is missing, and both have to be
           // reported. Only budget omissions were counted, so `limit` trimming was
           // silent: a namespace with 15 entries above the floor and a limit of 5
@@ -1011,9 +1025,10 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
             leadFor(ranked.length).length -
             tailFor(ranked.length + trimmedByLimit, REASON_BOTH).length
           let omitted = 0
+          let possible = 0
           const formatted = await timer.time('format', () => {
             for (const r of ranked) {
-              const header = `### ${r.key}${namespaces ? ` (${r.namespace})` : ''}\n`
+              const header = `### ${r.key}${namespaces ? ` (${r.namespace})` : ''}${r.possible ? ' [possible match]' : ''}\n`
               const pointer =
                 `\n(region only; call memory_get with key "${r.key}"` +
                 `${namespaces ? ` and namespace "${r.namespace}"` : ''} for the full entry)`
@@ -1034,13 +1049,14 @@ export function makeTools(client: MemoryClient, defaultNamespace: string) {
               const part = header + region.text + (region.partial ? pointer : '')
               budget -= joiner + part.length
               parts.push(part)
+              if (r.possible) possible++
             }
             const shown = parts.length
             const tail = tailFor(
               omitted + trimmedByLimit,
               omitted && trimmedByLimit ? REASON_BOTH : omitted ? REASON_BUDGET : REASON_LIMIT,
             )
-            return `${leadFor(shown)}${parts.join('\n\n')}${tail}`
+            return `${leadFor(shown, possible)}${parts.join('\n\n')}${tail}`
           })
           return ok(formatted)
         } catch (e) {

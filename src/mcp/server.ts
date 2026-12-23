@@ -29,7 +29,8 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import pkg from '../../package.json' with { type: 'json' }
-import { DEFAULT_NAMESPACE } from '../cli/settings.ts'
+import { embedderFor } from '../cli/semantic.ts'
+import { DEFAULT_NAMESPACE, resolveSettings } from '../cli/settings.ts'
 import { logTiming } from '../log.ts'
 import { loadMemoryGuide, SHORT_INSTRUCTIONS } from './guide.ts'
 import { makeProjects } from './projects.ts'
@@ -396,7 +397,10 @@ export async function main(options: StartupOptions = {}): Promise<void> {
     // so they are the first thing in the launcher's log, and to stderr because
     // stdout belongs to the protocol.
     for (const w of config.warnings) process.stderr.write(`openrecall mcp: ${w}\n`)
-    tools = makeTools(config.client, defaultNamespace)
+    const embedder = await embedderFor(resolveSettings(options.env ?? process.env), m =>
+      process.stderr.write(`openrecall mcp: ${m}\n`),
+    )
+    tools = makeTools(config.client, defaultNamespace, embedder)
     projects = makeProjects(config.client, defaultNamespace)
   } else if (config.unconfigured) {
     const diagnosis =
