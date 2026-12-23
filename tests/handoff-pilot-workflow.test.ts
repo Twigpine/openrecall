@@ -15,6 +15,7 @@ import {
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { type Host, models } from '../scripts/handoff-pilot/hosts.ts'
 import {
   arms,
@@ -37,7 +38,7 @@ afterEach(() => {
 })
 const read = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 function script(name: string, args: string[], env: Record<string, string> = {}) {
-  const path = new URL(`../scripts/handoff-pilot/${name}`, import.meta.url).pathname
+  const path = fileURLToPath(new URL(`../scripts/handoff-pilot/${name}`, import.meta.url))
   return spawnSync(process.execPath, [path, ...args], {
     env: { ...process.env, ...env },
     encoding: 'utf8',
