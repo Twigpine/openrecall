@@ -39,10 +39,16 @@ function unpack(archive: string, sha: string, dir: string) {
     },
   }
 }
-function environment(home: string) {
+/**
+ * The packaged CLI turns on Node's compile cache, which lives under TMPDIR.
+ * A private one per home means seeding with the reference build cannot warm the
+ * reference's measured start: both builds start with an empty cache.
+ */
+export function environment(home: string) {
   return {
     PATH: process.env.PATH ?? '',
     HOME: home,
+    TMPDIR: home,
     OPENRECALL_HOME: home,
     OPENRECALL_URL: 'local',
     OPENRECALL_PASSPHRASE: 'disposable benchmark fixture',

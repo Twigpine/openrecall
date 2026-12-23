@@ -1,17 +1,19 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   diagnostic,
   fixtureIdentity,
   legacy,
+  notes,
   primary,
   sha256,
   tasks,
 } from '../scripts/release-bench/fixtures.ts'
 import { references } from '../scripts/release-bench/release.ts'
-import { evaluator, summary, validate } from '../scripts/release-bench/run.ts'
+import { environment, evaluator, summary, validate } from '../scripts/release-bench/run.ts'
 import { type Card, compare, type Session, score } from '../scripts/release-bench/score.ts'
 
 function sample(): Session {
@@ -53,6 +55,60 @@ test('keeps incomplete passages and tool errors in the denominator and requires 
   row.error = true
   expect(score(s).failures).toContain(`${row.id}: Tool error`)
   expect(Object.keys(score(s).evidence)).toHaveLength(tasks.length)
+})
+test('credits a follow-up read to recovery and never to first-response evidence', () => {
+  const s = sample()
+  const row = crane(s)
+  row.text = reply('queue rollover.')
+  row.ms = 3
+  const read = {
+    key: 'incident.md',
+    text: `### incident.md (${primary})\n${notes['incident.md']}`,
+    ms: 4,
+    error: false,
+  }
+  row.reads = [read]
+  const recovered = score(s)
+  expect(recovered.failures).toEqual([])
+  expect(recovered.evidence[row.id]).toBe(false)
+  expect(recovered.recovery[row.id]).toEqual({ reads: 1, ms: 7 })
+
+  for (const reads of [
+    [],
+    [{ ...read, text: `${read.text} altered` }],
+    [{ ...read, key: 'proposal.md' }],
+    [{ ...read, error: true }],
+  ]) {
+    row.reads = reads
+    const rejected = score(s)
+    expect(rejected.failures).toContain(`${row.id}: Missing or invalid follow-up body`)
+    expect(rejected.evidence[row.id]).toBe(false)
+    expect(rejected.recovery[row.id]).toEqual({ reads: 0, ms: null })
+  }
+  // Complete first responses need no read, so one that was made is an error.
+  row.text = reply('queue rollover. deployed revision cr-1847')
+  row.reads = [read]
+  expect(score(s).failures).toContain(`${row.id}: Unexpected follow-up reads`)
+})
+test('each benchmark home has its own compile cache, so seeding warms neither build', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'scorecard-cache-')))
+  try {
+    for (const name of ['seed', 'A', 'B']) {
+      const home = join(root, name)
+      mkdirSync(home)
+      const cache = execFileSync(
+        'node',
+        [
+          '-e',
+          "const m = require('node:module'); m.enableCompileCache(); console.log(m.getCompileCacheDir())",
+        ],
+        { env: environment(home), encoding: 'utf8' },
+      )
+      expect(cache.startsWith(`${home}/`)).toBe(true)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 test('rejects foreign result headers and foreign bodies mislabeled as a local key', () => {
   const s = sample(),

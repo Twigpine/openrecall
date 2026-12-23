@@ -205,7 +205,8 @@ diagnostic queries, stale-above-current within the visible five, abstention,
 response bytes, initialization and local recall latency. The five evidence
 scenarios form a development pilot. A tied pair on all five has a zero-width
 empirical bootstrap interval. Generalization requires independent held-out tasks.
-One local timing session per archive is descriptive. Fresh-agent outcomes and
+Both builds start with an empty Node compile cache, so initialization is a first
+launch. One local timing session per archive is descriptive. Fresh-agent outcomes and
 synced-store timings need their own experiments.
 
 With dependencies installed and both commits available in Git, run the following
