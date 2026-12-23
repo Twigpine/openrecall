@@ -640,16 +640,17 @@ const FUSE_K = 60
  * Combine the keyword ranking with the ranking by meaning.
  *
  * When keywords answer the question, both rankings vote (reciprocal rank
- * fusion), so an exact match keeps its place. When they do not, a one-word
- * overlap is noise that would outvote the right note, so meaning decides
- * alone. Entries the keyword floor would have withheld are marked `possible`:
+ * fusion), so an exact match keeps its place. When only a clear lead over the
+ * runner-up let a weak top hit through, just the entries that cleared the floor
+ * vote. When none did, a one-word overlap is noise that would outvote the right
+ * note, so meaning decides alone. Entries the keyword floor would have withheld are marked `possible`:
  * meaning always finds a nearest note, and nearest is not the same as relevant.
  */
 function fuse(scored: ScoredEntry[], kept: ScoredEntry[], meant: ScoredEntry[]): ScoredEntry[] {
   const strong = (kept[0]?.norm ?? 0) >= FLOORS.TOP_FLOOR
   const votes = new Map<string, number>()
   const byId = new Map<string, ScoredEntry>()
-  const lists = strong ? [scored.filter(e => e.score > 0), meant] : [meant]
+  const lists = [strong ? scored.filter(e => e.score > 0) : kept, meant]
   for (const list of lists) {
     for (const [i, e] of list.slice(0, FUSE_DEPTH).entries()) {
       votes.set(entryId(e), (votes.get(entryId(e)) ?? 0) + 1 / (FUSE_K + i + 1))

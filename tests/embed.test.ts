@@ -132,6 +132,8 @@ describe('embedding', () => {
   test('declines a query in a script the model does not know', () => {
     expect(model.query('x デプロイ')).toBeNull()
     expect(model.query('é x 5')).not.toBeNull()
+    // A letter, but one that belongs to no script in particular.
+    expect(model.query('x in µs')).not.toBeNull()
   })
 
   test('refuses a table that is truncated or belongs to another tokenizer', () => {
@@ -183,7 +185,9 @@ describe('installing and loading the model', () => {
     expect(seen).toHaveLength(3)
     const e = await embedderFor({ semantic: true, home: h }, m => expect(m).toBe(''))
     // Exact values: a Buffer from disk once shifted every row by the header.
-    expect([...(e?.query('y') as Float32Array)]).toEqual([0, 1])
+    const v = e?.query('y')
+    expect(v).toBeInstanceOf(Float32Array)
+    expect(Array.from(v ?? [])).toEqual([0, 1])
   })
 
   test('installs nothing from a wrong or failed download', async () => {

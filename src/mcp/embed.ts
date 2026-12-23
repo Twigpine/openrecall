@@ -120,7 +120,8 @@ export function makeEmbedder(model: Uint8Array, tokenizerJson: string): Embedder
     },
     // The table is English. A few Han, Cyrillic or Arabic letters are in its
     // vocabulary, which is worse than none: they score, and mean nothing.
-    query: text => (/(?!\p{Script=Latin})\p{L}/u.test(text) ? null : embed(text)),
+    query: text =>
+      /(?![\p{Script=Latin}\p{Script=Common}])\p{L}/u.test(text) ? null : embed(text),
   }
 }
 

@@ -237,15 +237,16 @@ the gate. The existing deterministic ranker regression test still runs in verify
 
 `openrecall semantic on` adds a static embedding model (potion-base-8M, MIT) to
 the keyword ranking. When keywords answer a question, both rankings vote. When
-they don't, meaning decides alone. Limit 5, ranker called directly.
+only a weak but clear keyword match exists, that match votes against meaning.
+Otherwise meaning decides alone. Limit 5, ranker called directly.
 
 | Question set | Measure | Keywords | With meaning |
 |---|---|---:|---:|
 | LongMemEval-S, 470 answerable | a right session in the top five | 446 | 458 |
 | | every needed session in the top five | 390 | 414 |
 | | a right session first | 397 | 409 |
-| Recall fixture, 500 notes, 420 paraphrases | right note in the top five | 33 | 311 |
-| Recall fixture, 2,000 notes, 420 paraphrases | right note in the top five | 11 | 156 |
+| Recall fixture, 500 notes, 420 paraphrases | right note in the top five | 33 | 306 |
+| Recall fixture, 2,000 notes, 420 paraphrases | right note in the top five | 11 | 155 |
 | Recall fixture, 500 notes, 420 direct questions | right note first | 404 | 413 |
 | Recall fixture, 500 notes, 150 unanswerable | returned nothing | 72 | 0 |
 

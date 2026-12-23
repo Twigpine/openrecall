@@ -4,7 +4,10 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { resolveSettings } from '../src/cli/settings.ts'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { resolveSettings, writeConfigFile } from '../src/cli/settings.ts'
 import type { Embedder } from '../src/mcp/embed.ts'
 import { RecallIndex } from '../src/mcp/relevance.ts'
 import { type MemoryClient, makeTools } from '../src/mcp/tools.ts'
@@ -95,10 +98,82 @@ describe('recall by meaning', () => {
     expect((await makeTools(client, 'user:me').recall(asked)).text).toContain('looks relevant')
   })
 
+  test('a clear keyword winner is never pushed out by notes that only seem close', () => {
+    const x = new RecallIndex()
+    const near = Object.fromEntries(
+      Array.from({ length: 8 }, (_, i) => [
+        `near${i}.md`,
+        `Release ${i}: changes under 150 lines.`,
+      ]),
+    )
+    // One rare word out of several: below the usual floor, let through by its lead.
+    const long = `${'Notes about many other things here. '.repeat(40)}zephyr`
+    x.sync(docs({ ...near, 'winner.md': long }))
+    const q = 'zephyr pieces alpha'
+    const alone = RecallIndex.rank([x], q)
+    expect(alone.results.map(e => e.key)).toEqual(['winner.md'])
+    expect(alone.results[0]?.norm).toBeLessThan(0.1)
+    const r = RecallIndex.rank([x], q, 5, model)
+    expect(r.results.map(e => e.key)).toContain('winner.md')
+    expect(r.results.find(e => e.key === 'winner.md')?.possible).toBeUndefined()
+  })
+
+  test('shows the paragraph that is close, and the close part of a long one', async () => {
+    const recall = async (body: string) => {
+      const one = {
+        async pull(namespace: string) {
+          return { namespace, version: 1, entries: { 'n.md': body }, updatedAt: {} }
+        },
+      } as unknown as MemoryClient
+      return (await makeTools(one, 'user:me', model).recall(asked)).text
+    }
+    const short = await recall('Mara likes oat milk.\n\nKeep reviews under 150 lines.')
+    expect(short).toContain('Keep reviews under 150 lines.')
+    expect(short).not.toContain('oat milk')
+    const long = await recall(`${'Mara likes oat milk. '.repeat(60)}Keep reviews under 150 lines.`)
+    expect(long).toContain('Keep reviews under 150 lines.')
+    expect(long).toContain('region only')
+  })
+
+  test('a possible match left out for space is not reported as relevant', async () => {
+    const pad = 'Mara likes oat milk and long walks. '.repeat(30)
+    const many = (n: number) =>
+      Object.fromEntries(Array.from({ length: n }, (_, i) => [`n${i}.md`, `${pad}${i}`]))
+    const recall = async (entries: Record<string, string>, q: string) => {
+      const c = {
+        async pull(namespace: string) {
+          return { namespace, version: 1, entries, updatedAt: {} }
+        },
+      } as unknown as MemoryClient
+      return (await makeTools(c, 'user:me', model).recall(q, undefined, 20)).text
+    }
+    const only = await recall(many(15), asked)
+    expect(only).toMatch(/\(\d+ possible matches not shown: the recall size cap was reached\./)
+    expect(only).not.toContain('relevant entr')
+    const mixed = await recall(
+      { ...many(15), 'store.md': NOTES['store.md'] },
+      'kestrel postgres state',
+    )
+    expect(mixed).toStartWith('1 relevant memory and ')
+    expect(mixed).toMatch(/\(\d+ possible matches not shown/)
+    expect(mixed).not.toContain('relevant entr')
+    for (const text of [only, mixed]) expect(text.length).toBeLessThanOrEqual(4000)
+  })
+
   test('is off unless the config or environment turns it on', () => {
     const home = { OPENRECALL_HOME: '/nonexistent-openrecall-home' }
     expect(resolveSettings(home).semantic).toBe(false)
     expect(resolveSettings({ ...home, OPENRECALL_SEMANTIC: 'on' }).semantic).toBe(true)
+    const saved = mkdtempSync(join(tmpdir(), 'openrecall-semantic-'))
+    try {
+      writeConfigFile(saved, { semantic: true })
+      expect(resolveSettings({ OPENRECALL_HOME: saved }).semantic).toBe(true)
+      expect(resolveSettings({ OPENRECALL_HOME: saved, OPENRECALL_SEMANTIC: 'off' }).semantic).toBe(
+        false,
+      )
+    } finally {
+      rmSync(saved, { recursive: true, force: true })
+    }
     expect(() => resolveSettings({ ...home, OPENRECALL_SEMANTIC: 'maybe' })).toThrow(
       'OPENRECALL_SEMANTIC',
     )

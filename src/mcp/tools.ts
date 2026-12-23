@@ -21,7 +21,7 @@ import {
 } from '../../client/index.ts'
 import { SecretFoundError } from '../../client/secretscan.ts'
 import { validateNamespace } from '../namespace.ts'
-import type { Embedder } from './embed.ts'
+import { closeness, type Embedder } from './embed.ts'
 import { projectCatalog, projectId, projectKey, readProjectRecord } from './project-directory.ts'
 import {
   type IndexDoc,
@@ -506,6 +506,28 @@ function pickBlock(blocks: Block[], query: string): Block {
   return blocks[best]
 }
 
+/** The item scoring highest, earliest on a tie. */
+function closest<T>(items: T[], score: (item: T) => number): T {
+  let best = items[0] as T
+  let bestScore = score(best)
+  for (const item of items.slice(1)) {
+    const s = score(item)
+    if (s > bestScore) {
+      best = item
+      bestScore = s
+    }
+  }
+  return best
+}
+
+/** `text` whole when it fits, else from the sentence closest in meaning onward. */
+function fromClosestSentence(text: string, cap: number, score: (text: string) => number): string {
+  if (text.length <= cap) return text
+  const sentences = [...text.matchAll(/[^.!?。！？\n]+[.!?。！？]*/g)].filter(m => m[0].trim())
+  if (sentences.length === 0) return text
+  return text.slice(closest(sentences, m => score(m[0])).index).trimStart()
+}
+
 function clip(text: string, cap: number): string {
   if (cap <= 1) return ''
   if (text.length <= cap) return text
@@ -556,11 +578,16 @@ function clipPassages(text: string, query: string, cap: number): string {
  *
  * `partial` is true whenever the returned text is not the entry's whole body,
  * which is what earns the hit its `memory_get` pointer.
+ *
+ * `nearness` is given for a hit found by meaning. Such a hit may share no word
+ * with the query, so the paragraph is chosen by meaning too, and an oversized
+ * one is shown from its closest sentence.
  */
 function regionFor(
   content: string,
   query: string,
   cap: number,
+  nearness?: (text: string) => number,
 ): { text: string; partial: boolean } {
   // Frontmatter is dropped before the body is split into regions. It is
   // metadata the ranker reads as fields of its own (`name:`, `description:`),
@@ -581,7 +608,9 @@ function regionFor(
   // reaches the caller, and it is the right answer here: there is no body it
   // could be competing with for the budget.
   if (blocks.length === 0) return { text: clip(content.trim(), cap), partial: true }
-  const block = pickBlock(blocks, query)
+  const block = nearness
+    ? closest(blocks, b => nearness(`${b.heading}\n${b.text}`))
+    : pickBlock(blocks, query)
 
   // The heading prefix is decided first because it is what the block's text
   // actually has to fit inside. Deciding elision against `cap` and then clipping
@@ -596,7 +625,9 @@ function regionFor(
   const avail = cap - prefix.length
   const excerpt = block.fence
     ? clip(block.text.length > avail ? ELIDED_FENCE : block.text, avail)
-    : clipPassages(block.text, query, avail)
+    : nearness
+      ? clip(fromClosestSentence(block.text, avail, nearness), avail)
+      : clipPassages(block.text, query, avail)
   const out = prefix + excerpt
   // Compared against the WHOLE entry, not the frontmatter-stripped body. The
   // ranker weights `description:` at +3 (`relevance.ts`), so an entry can be
@@ -1012,10 +1043,15 @@ export function makeTools(
           const REASON_BUDGET = 'the recall size cap was reached'
           const REASON_LIMIT = 'more cleared the relevance floor than `limit` allows'
           const REASON_BOTH = `${REASON_BUDGET}, and ${REASON_LIMIT}`
-          const tailFor = (n: number, why: string) =>
-            n
-              ? `\n\n(${n} further relevant entr${n === 1 ? 'y' : 'ies'} not shown: ${why}. Call memory_list, then memory_get by key.)`
+          const tailFor = (n: number, unsure: number, why: string) => {
+            const what = [
+              n ? `${n} further relevant entr${n === 1 ? 'y' : 'ies'}` : '',
+              unsure ? `${unsure} possible match${unsure === 1 ? '' : 'es'}` : '',
+            ].filter(Boolean)
+            return what.length
+              ? `\n\n(${what.join(' and ')} not shown: ${why}. Call memory_list, then memory_get by key.)`
               : ''
+          }
           const parts: string[] = []
           // Reserved at the worst case on BOTH axes, the widest count and the
           // longest reason, because the cap covers the whole returned string and
@@ -1023,9 +1059,17 @@ export function makeTools(
           let budget =
             AGGREGATE_CHARS -
             leadFor(ranked.length).length -
-            tailFor(ranked.length + trimmedByLimit, REASON_BOTH).length
+            tailFor(
+              ranked.length + trimmedByLimit,
+              ranked.filter(r => r.possible).length,
+              REASON_BOTH,
+            ).length
           let omitted = 0
+          let omittedPossible = 0
           let possible = 0
+          const asked = embedder?.query(query)
+          const nearness =
+            embedder && asked ? (text: string) => closeness(asked, embedder.note(text)) : undefined
           const formatted = await timer.time('format', () => {
             for (const r of ranked) {
               const header = `### ${r.key}${namespaces ? ` (${r.namespace})` : ''}${r.possible ? ' [possible match]' : ''}\n`
@@ -1038,13 +1082,15 @@ export function makeTools(
                 budget - joiner - header.length - pointer.length,
               )
               if (allowed < MIN_REGION_CHARS) {
-                omitted++
+                if (r.possible) omittedPossible++
+                else omitted++
                 continue
               }
               const region = regionFor(
                 contentOf(r.key, r.namespace ?? sources[0]) ?? r.content,
                 query,
                 allowed,
+                r.possible ? nearness : undefined,
               )
               const part = header + region.text + (region.partial ? pointer : '')
               budget -= joiner + part.length
@@ -1054,7 +1100,12 @@ export function makeTools(
             const shown = parts.length
             const tail = tailFor(
               omitted + trimmedByLimit,
-              omitted && trimmedByLimit ? REASON_BOTH : omitted ? REASON_BUDGET : REASON_LIMIT,
+              omittedPossible,
+              omitted + omittedPossible === 0
+                ? REASON_LIMIT
+                : trimmedByLimit
+                  ? REASON_BOTH
+                  : REASON_BUDGET,
             )
             return `${leadFor(shown, possible)}${parts.join('\n\n')}${tail}`
           })
