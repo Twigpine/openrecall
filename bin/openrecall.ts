@@ -4,13 +4,14 @@
  *
  * Usage:
  *   openrecall init [--url <local|https://…>] [--namespace <ns>] [--api-key <key>]
- *   openrecall setup [agent…|all] [--write] [--launcher <auto|npx|/abs/path>]
+ *   openrecall setup [agent…|all] [--write] [--no-hooks] [--launcher <auto|npx|/abs/path>]
  *   openrecall status [--timings]       show config, check the store, measure recall per stage
  *   openrecall card <owner> [url]         print the service paste-in card + a new passphrase
  *   openrecall push <dir> [namespace]   encrypt + upload changed .md entries
  *   openrecall pull <dir> [namespace]   download + decrypt into <dir>
  *   openrecall sync <dir> [namespace]   bidirectional mirror (newest write wins)
  *   openrecall mcp                      run the stdio MCP server (memory tools)
+ *   openrecall hook session-start       print memory for an agent's session-start hook
  *   openrecall serve                    run the openrecall server (needs Bun)
  *
  * Client settings come from ~/.openrecall/config.json (see `init`), overridden
@@ -468,6 +469,7 @@ try {
         write: args.flags.write === true,
         // --npx is the older spelling of --launcher npx.
         launcher: flag(args, 'launcher') ?? (args.flags.npx === true ? 'npx' : undefined),
+        hooks: args.flags['no-hooks'] !== true,
       })
       if (!ok) process.exit(1)
       break
@@ -498,6 +500,11 @@ try {
       // nothing.
       await (await import('../src/mcp/server.ts')).main()
       break
+    case 'hook': {
+      if (a !== 'session-start') usage()
+      await (await import('../src/cli/hook.ts')).runSessionStartHook()
+      break
+    }
     case 'serve':
       await cmdServe()
       break
@@ -523,7 +530,7 @@ function usage(code = 1): never {
       'usage:\n' +
       '  openrecall init [--url <local|https://…>] [--namespace <ns>] [--api-key <key>]\n' +
       '                                       create ~/.openrecall/config.json (keeps your passphrase)\n' +
-      '  openrecall setup [agent…|all] [--write] [--launcher <auto|npx|/abs/path>]\n' +
+      '  openrecall setup [agent…|all] [--write] [--no-hooks] [--launcher <auto|npx|/abs/path>]\n' +
       '                                       connect Claude Code, Zero, OpenClaude, Codex, Cursor, …\n' +
       '  openrecall status [--timings]        show config and check the store; --timings measures recall per stage\n' +
       '  openrecall card <owner> [url]        print the service paste-in card + a new passphrase\n' +
@@ -539,6 +546,7 @@ function usage(code = 1): never {
       '                                       --prune deletes remote entries whose local file a\n' +
       '                                       previous sync of this pair saw unchanged\n' +
       '  openrecall mcp                       run the stdio MCP server (memory tools)\n' +
+      '  openrecall hook session-start        print memory for an agent session-start hook (setup adds it)\n' +
       '  openrecall serve                     run the openrecall server (needs Bun)',
   )
   process.exit(code)

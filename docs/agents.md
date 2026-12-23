@@ -76,14 +76,54 @@ The directory is encrypted and paginated (`limit` defaults to 20, maximum 50;
 passphrase. Local stores on different machines remain separate until synced
 to the same remote store. Existing entries are left in their original scopes.
 
+## Memory at session start
+
+For Claude Code, OpenClaude and Codex, `setup` also adds a session-start hook,
+so the agent begins with your memory instead of having to ask for it. The hook
+runs `openrecall hook session-start`, which prints:
+
+- the memory index of the current project, found from the repository's `origin`
+  remote. An SSH alias such as `git@work-github:owner/repo` is looked up in your
+  own ssh config, or matched on `owner/repo` when exactly one registered project
+  fits;
+- the index of your shared memory, plus short shared notes in full while there
+  is room.
+
+**Details:**
+- **Size.** At most 7,000 bytes, under the limits Claude Code and Codex set for
+  hook output. The rest is counted, and the agent is told how to read it.
+- **When.** On a new session and after a clear or a compaction. Resumed
+  sessions already hold the text.
+- **It only reads.** An unregistered repository is named so the agent can
+  register it; nothing is written. It is not named when your shared memory is
+  empty or unreadable, or when its host is an alias without a dot that can't be
+  resolved. A dotted alias that can't be resolved is named as written, so check
+  the ID before you register it.
+- **It can't block a session.** A failure such as a wrong passphrase prints
+  nothing, and it gives up after 5 seconds. Run
+  `echo '{}' | openrecall hook session-start` to see the reason.
+- **Offline.** With a remote store, a server that is unreachable or takes longer
+  than about 2 seconds is answered from the encrypted local cache, and the text
+  says how old it is. Without a cached copy nothing is printed.
+- **Privacy.** Notes are decrypted on your machine and go to the agent's model,
+  as they do when the agent calls `memory_recall`. The difference is that this
+  happens in every session.
+- **Codex asks first.** It runs a new or changed hook only after you approve it
+  under `/hooks`.
+- **Turning it off.** `openrecall setup <agent> --write --no-hooks` removes it
+  and keeps the MCP server. Pass `--no-hooks` on every later `setup --write` too,
+  or setup adds the hook again.
+
+The [plugin](#claude-code-and-openclaude-plugin) does not include the hook.
+
 ## What `setup` does for each agent
 
 | Agent | Registers the MCP server | Teaches the memory discipline |
 |---|---|---|
-| Claude Code | `claude mcp add --scope user` | skill in `~/.claude/skills`, plus MCP instructions |
+| Claude Code | `claude mcp add --scope user` | skill in `~/.claude/skills`, MCP instructions, session-start hook |
 | Zero | `zero mcp add` | skill in `~/.agents/skills` |
-| OpenClaude | `openclaude mcp add -s user` | skill in `~/.agents/skills`, plus MCP instructions |
-| Codex | `codex mcp add` | skill in `~/.codex/skills` |
+| OpenClaude | `openclaude mcp add -s user` | skill in `~/.agents/skills`, MCP instructions, session-start hook |
+| Codex | `codex mcp add` | skill in `~/.codex/skills`, session-start hook |
 | Cursor | `~/.cursor/mcp.json` | MCP instructions and the `memory_guide` prompt |
 | Gemini CLI | `~/.gemini/settings.json` | MCP instructions |
 | opencode | `~/.config/opencode/opencode.json` (`mcp`, `type: local`) | MCP instructions |

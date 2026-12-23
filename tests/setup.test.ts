@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
   globalLauncher,
+  hookCommand,
   type Launch,
   launchCommand,
   PORTABLE_WARNING,
@@ -95,6 +96,95 @@ describe('openrecall setup', () => {
     ])
     const skill = join(home, '.claude', 'skills', 'openrecall-memory', 'SKILL.md')
     expect(readFileSync(skill, 'utf8')).toBe(SKILL_MARKDOWN)
+  })
+
+  describe('session-start hook', () => {
+    const settings = () => join(home, '.claude', 'settings.json')
+    const seed = (doc: unknown) => {
+      mkdirSync(join(home, '.claude'), { recursive: true })
+      writeFileSync(settings(), JSON.stringify(doc))
+    }
+    const setup = (names: string[], hooks = true, launch = LAUNCH) =>
+      runSetup(names, { write: true, env, launch, hooks, out: l => lines.push(l) })
+    const other = { matcher: 'startup', hooks: [{ type: 'command', command: 'theirs' }] }
+
+    test('is added beside existing hooks, replaced on reinstall, and removed by --no-hooks', async () => {
+      stub('claude')
+      const before = { model: 'x', hooks: { Stop: [other], SessionStart: [other] } }
+      seed(before)
+      expect(await setup(['claude-code'])).toBe(true)
+      const doc = readJson(settings())
+      expect(doc.model).toBe('x')
+      expect(doc.hooks.Stop).toEqual([other])
+      expect(doc.hooks.SessionStart[0]).toEqual(other)
+      expect(doc.hooks.SessionStart[1]).toMatchObject({
+        matcher: 'startup|clear|compact',
+        hooks: [
+          {
+            type: 'command',
+            command: '/opt/node/bin/node /opt/openrecall/dist/openrecall.js hook session-start',
+          },
+        ],
+      })
+
+      const once = readFileSync(settings(), 'utf8')
+      await setup(['claude-code'])
+      expect(readFileSync(settings(), 'utf8')).toBe(once)
+
+      await setup(['claude-code'], true, { command: '/new dir/openrecall', args: ['mcp'] })
+      const again = readJson(settings()).hooks.SessionStart
+      expect(again).toHaveLength(2)
+      expect(again[1].hooks[0].command).toBe("'/new dir/openrecall' hook session-start")
+
+      expect(await setup(['claude-code'], false)).toBe(true)
+      expect(readJson(settings())).toEqual(before)
+    })
+
+    test('--no-hooks creates no file, and a hooks shape we do not know is left alone', async () => {
+      stub('claude')
+      await setup(['claude-code'], false)
+      expect(existsSync(settings())).toBe(false)
+      seed({ hooks: { SessionStart: 'odd' } })
+      expect(await setup(['claude-code'])).toBe(false)
+      expect(readJson(settings())).toEqual({ hooks: { SessionStart: 'odd' } })
+      expect(lines.join('\n')).toContain('add this yourself')
+    })
+
+    test('openclaude gets the same hook in its own settings', async () => {
+      stub('openclaude')
+      expect(await setup(['openclaude'])).toBe(true)
+      const doc = readJson(join(home, '.openclaude', 'settings.json'))
+      expect(doc.hooks.SessionStart[0].hooks[0].command).toEndWith('hook session-start')
+    })
+
+    test('--no-hooks does not parse a file that holds no OpenRecall hook', async () => {
+      stub('claude')
+      mkdirSync(join(home, '.claude'), { recursive: true })
+      writeFileSync(settings(), '{ // not plain JSON')
+      expect(await setup(['claude-code'], false)).toBe(true)
+      expect(readFileSync(settings(), 'utf8')).toBe('{ // not plain JSON')
+    })
+
+    test('the Windows command survives bash, PowerShell and cmd', () => {
+      const win = (...args: string[]) => hookCommand([...args, 'hook', 'session-start'], 'win32')
+      expect(win('C:\\node\\node.exe', 'C:\\Users\\me\\openrecall.js')).toBe(
+        'C:/node/node.exe C:/Users/me/openrecall.js hook session-start',
+      )
+      expect(win('C:\\node\\node.exe', 'C:\\Users\\A B\\openrecall.js')).toBe(
+        'C:/node/node.exe "C:/Users/A B/openrecall.js" hook session-start',
+      )
+      expect(win('C:\\Program Files\\nodejs\\node.exe', "C:\\Users\\O'B\\openrecall.js")).toBe(
+        `powershell -NoProfile -Command "& 'C:/Program Files/nodejs/node.exe' 'C:/Users/O''B/openrecall.js' 'hook' 'session-start'"`,
+      )
+    })
+
+    test('codex gets hooks.json and is told about the approval step', async () => {
+      stub('codex')
+      expect(await setup(['codex'])).toBe(true)
+      const doc = readJson(join(home, '.codex', 'hooks.json'))
+      expect(doc.hooks.SessionStart[0].hooks[0].command).toEndWith('hook session-start')
+      expect(lines.join('\n')).toContain('/hooks')
+    })
   })
 
   test('zero: mcp add, shared skill, and a sandbox write grant for the local store only', async () => {
