@@ -634,8 +634,6 @@ const entryId = (e: { namespace?: string; key: string }) => `${e.namespace ?? ''
 
 /** How deep each ranking is read when two are combined, and the usual damping for doing it. */
 const FUSE_DEPTH = 100
-/** How far down the best keyword answer may be pushed by notes close in meaning. */
-const KEEP_WITHIN = 5
 const FUSE_K = 60
 
 /**
@@ -649,8 +647,8 @@ const FUSE_K = 60
  * are marked `possible`: meaning always finds a nearest note, and nearest is not
  * the same as relevant.
  *
- * The best keyword answer always stays among the first `limit` results, and the
- * first KEEP_WITHIN of a longer list, where recall's size cap can't drop it.
+ * The best keyword answer always stays among the first `limit` results. Recall
+ * keeps room for it under its size cap, wherever in the list it lands.
  */
 function fuse(
   scored: ScoredEntry[],
@@ -670,7 +668,7 @@ function fuse(
   }
   const ids = [...votes].sort((a, b) => b[1] - a[1]).map(([id]) => id)
   if (kept[0]) {
-    const last = Math.min(limit, KEEP_WITHIN) - 1
+    const last = limit - 1
     const at = ids.indexOf(entryId(kept[0]))
     if (at > last) ids.splice(last, 0, ...ids.splice(at, 1))
   }

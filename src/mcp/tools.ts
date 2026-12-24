@@ -1071,15 +1071,31 @@ export function makeTools(
           const nearness =
             embedder && asked ? (text: string) => closeness(asked, embedder.note(text)) : undefined
           const formatted = await timer.time('format', () => {
+            const headerOf = (r: (typeof ranked)[number]) =>
+              `### ${r.key}${namespaces ? ` (${r.namespace})` : ''}${r.possible ? ' [possible match]' : ''}\n`
+            const pointerOf = (r: (typeof ranked)[number]) =>
+              `\n(region only; call memory_get with key "${r.key}"` +
+              `${namespaces ? ` and namespace "${r.namespace}"` : ''} for the full entry)`
+            // Notes close in meaning can rank above the best keyword answer. They
+            // must not use up its space, so room for it is set aside until it is
+            // written. Ranked by keywords alone it comes first and costs nothing.
+            const best = ranked
+              .filter(r => !r.possible)
+              .reduce<(typeof ranked)[number] | null>(
+                (a, r) => (a && a.score >= r.score ? a : r),
+                null,
+              )
+            let reserved = best
+              ? '\n\n'.length + headerOf(best).length + pointerOf(best).length + PER_HIT_CHARS
+              : 0
             for (const r of ranked) {
-              const header = `### ${r.key}${namespaces ? ` (${r.namespace})` : ''}${r.possible ? ' [possible match]' : ''}\n`
-              const pointer =
-                `\n(region only; call memory_get with key "${r.key}"` +
-                `${namespaces ? ` and namespace "${r.namespace}"` : ''} for the full entry)`
+              if (r === best) reserved = 0
+              const header = headerOf(r)
+              const pointer = pointerOf(r)
               const joiner = parts.length ? '\n\n'.length : 0
               const allowed = Math.min(
                 PER_HIT_CHARS,
-                budget - joiner - header.length - pointer.length,
+                budget - reserved - joiner - header.length - pointer.length,
               )
               if (allowed < MIN_REGION_CHARS) {
                 if (r.possible) omittedPossible++

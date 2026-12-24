@@ -135,7 +135,6 @@ describe('recall by meaning', () => {
       expect(r.results.length).toBeLessThanOrEqual(limit)
       const at = r.results.findIndex(e => e.key === 'answer.md')
       expect(at).toBeGreaterThanOrEqual(0)
-      expect(at).toBeLessThan(5)
       expect(r.results[at]?.possible).toBeUndefined()
     }
     const c = {
@@ -146,6 +145,31 @@ describe('recall by meaning', () => {
     const { text } = await makeTools(c, 'user:me', model).recall(q, undefined, 1)
     expect(text).toStartWith('1 relevant memory')
     expect(text).toContain('### answer.md')
+  })
+
+  test('long names and bodies above the best keyword answer leave room for it', async () => {
+    const name = (s: string) => `${s}-${'n'.repeat(240 - s.length)}.md`
+    const pad = 'Changes are kept under 150 lines so reviews stay short. '.repeat(20)
+    const entries = {
+      ...Object.fromEntries(
+        Array.from({ length: 12 }, (_, i) => [name(`near${i}`), `${pad}zephyr ${i}`]),
+      ),
+      [name('answer')]: `zephyr kestrel quartz: THE-ANSWER. ${'Mara likes oat milk. '.repeat(40)}`,
+    }
+    const c = {
+      async pull(namespace: string) {
+        return { namespace, version: 1, entries, updatedAt: {} }
+      },
+    } as unknown as MemoryClient
+    for (const limit of [1, 5, 8, 20]) {
+      const { text } = await makeTools(c, 'user:me', model).recall(
+        'zephyr kestrel quartz pieces',
+        undefined,
+        limit,
+      )
+      expect(text).toContain('THE-ANSWER')
+      expect(text.length).toBeLessThanOrEqual(4000)
+    }
   })
 
   test('shows the paragraph that is close, and the close part of a long one', async () => {
