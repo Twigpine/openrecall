@@ -6,22 +6,22 @@ what is waiting. Open an issue or discussion to weigh in.
 
 **The goal:** a new session, in any agent, should learn what is true now and what
 still needs checking from its first memory call, and be able to correct a note
-cheaply. The server never gets to read any of it.
+cheaply. The server never gets to read what a note says.
 
-Items are in priority order. Version numbers show the intended grouping, not a
-promise or a date.
+Items are in priority order, without dates or version numbers.
 
 ## Works today (0.3.2)
 
-- **Private by design.** Notes are encrypted before they leave the client, and a
-  secret scanner runs first. The server stores and syncs ciphertext only.
+- **Private by design.** Note contents are encrypted before they leave the
+  client, and a secret scanner runs first. The server does see entry names, sizes
+  and times; [SECURITY.md](./SECURITY.md) has the details.
 - **Local or self-hosted.** Local mode needs no server. `openrecall serve` runs
   your own, on disk or S3-compatible storage.
 - **Ten agents, one memory.** `openrecall setup` connects Claude Code, Zero,
   OpenClaude, Codex, Cursor, Gemini CLI, opencode, Windsurf, Claude Desktop and
   VS Code. See [docs/agents.md](./docs/agents.md).
-- **Loads itself.** In Claude Code and Codex, a hook brings in memory when a
-  session starts.
+- **Loads itself.** In Claude Code, OpenClaude and Codex, a hook brings in
+  memory when a session starts.
 - **Shared and project memory**, recalled together with one project ID.
 - **Fast recall** in many languages, with optional matching by meaning that runs
   on your machine. See [docs/performance.md](./docs/performance.md).
@@ -29,7 +29,7 @@ promise or a date.
 - **Published** to npm, as standalone binaries and as a Docker image, with a
   benchmark against earlier versions attached to each release.
 
-## Next (0.4): make the first answer right
+## Next: make the first answer right
 
 An agent can find the right note and still act on the wrong part of it.
 
@@ -52,7 +52,7 @@ An agent can find the right note and still act on the wrong part of it.
 - [ ] **`openrecall status` checks every agent.** Report out-of-date installs,
       broken paths and hooks waiting for approval, with the command to fix each.
 
-## Then (0.5): make corrections safe and cheap
+## Then: make corrections safe and cheap
 
 Fixing one sentence today means reading and rewriting the whole note.
 
@@ -66,7 +66,7 @@ Fixing one sentence today means reading and rewriting the whole note.
 - [ ] **Read-only memory review.** List duplicates, broken links, expired notes and
       notes missing from the index. Change nothing without approval.
 
-## After that (0.6): prove it and make switching easy
+## After that: prove it and make switching easy
 
 - [ ] **Public benchmark** against other memory tools on a public dataset, with the
       scripts and the results we lose.
@@ -92,7 +92,7 @@ Not live yet. Local and self-hosted use do not depend on it.
 - lose no edits and never return another project's notes;
 - keep warm local recall within the
   [latency targets](./docs/performance.md#latency-targets);
-- keep the server unable to read notes;
+- keep the server unable to read note contents;
 - add no runtime dependency.
 
 Recall changes are chosen on one set of questions and confirmed on another, and
@@ -163,4 +163,5 @@ the hosted beta will run exactly one machine (`min_machines_running = 1`).
 - How to recover keys for non-technical users without weakening
   zero-knowledge.
 - How to resolve conflicts between concurrent writes from several devices.
-  Today the last write per key wins; memory may want a merge strategy.
+  Today a save based on an outdated copy is refused and the agent must reread;
+  memory may want a merge strategy.
