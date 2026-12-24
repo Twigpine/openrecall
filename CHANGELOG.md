@@ -5,6 +5,25 @@ automatically by [release-please](https://github.com/googleapis/release-please)
 from [Conventional Commits](https://www.conventionalcommits.org/) — edit commit
 messages, not this file.
 
+## [0.3.1](https://github.com/Twigpine/openrecall/compare/v0.3.0...v0.3.1) (2026-12-24)
+
+
+### Features
+
+* **cli:** load memory when an agent session starts ([#46](https://github.com/Twigpine/openrecall/issues/46)) ([7f42be1](https://github.com/Twigpine/openrecall/commit/7f42be1b92b6c713b0d4d2f494c6a79f14dbb7df))
+* **recall:** match notes by meaning, off by default ([#47](https://github.com/Twigpine/openrecall/issues/47)) ([36c9cbb](https://github.com/Twigpine/openrecall/commit/36c9cbb32964a5bcb2a99b5497e9d67fe75f6ebd))
+* **recall:** support project IDs and multilingual notes ([#44](https://github.com/Twigpine/openrecall/issues/44)) ([4481405](https://github.com/Twigpine/openrecall/commit/44814058e80faf723523d7ea4770aa8862a28a64))
+
+
+### Bug Fixes
+
+* **cli:** isolate setup-card output from service credentials ([#41](https://github.com/Twigpine/openrecall/issues/41)) ([4924075](https://github.com/Twigpine/openrecall/commit/492407552eb4a229c07a3108b07c407f44081b6c))
+
+
+### Performance Improvements
+
+* **recall:** surface complementary evidence within a clipped passage ([#43](https://github.com/Twigpine/openrecall/issues/43)) ([5e60f25](https://github.com/Twigpine/openrecall/commit/5e60f2579109f4d15d5184a9e0717341757832ed))
+
 ## [0.3.0](https://github.com/Twigpine/openrecall/compare/v0.2.1...v0.3.0) (2026-11-30)
 
 
