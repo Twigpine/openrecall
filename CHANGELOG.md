@@ -5,6 +5,13 @@ automatically by [release-please](https://github.com/googleapis/release-please)
 from [Conventional Commits](https://www.conventionalcommits.org/) — edit commit
 messages, not this file.
 
+## [0.3.2](https://github.com/Twigpine/openrecall/compare/v0.3.1...v0.3.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* let Codex read memory unprompted and keep its tool approvals ([#49](https://github.com/Twigpine/openrecall/issues/49)) ([f4bc80d](https://github.com/Twigpine/openrecall/commit/f4bc80d19f7fe1245a4e47688d5719ce81b13866))
+
 ## [0.3.1](https://github.com/Twigpine/openrecall/compare/v0.3.0...v0.3.1) (2026-12-24)
 
 
