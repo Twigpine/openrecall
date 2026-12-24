@@ -233,6 +233,31 @@ the first JSON and Markdown measurements. A parser error, cross-project fixture
 disclosure, invalid follow-up read, or missing or incompatible scorecard fails
 the gate. The existing deterministic ranker regression test still runs in verify.
 
+## Current notes before outdated ones
+
+Agents often write `port-2026-08.md` beside `port.md` instead of updating it. Both
+match a question equally well, so the outdated answer used to come first about
+half the time. When two results in one namespace have the same name apart from a
+date, recall now puts the one written later directly above the other. Scores and
+the relevance floor don't change.
+
+Fixture seeds 4-6, 2,000 notes, a last-written date on every note, limit 5:
+
+| Question | Measure | Before | After |
+|---|---|---:|---:|
+| 120 with an outdated copy | outdated note ahead | 65 | 0 |
+| | current note first | 52 | 114 |
+| 210 direct | right note first | 189 | 189 |
+
+The rule was chosen on seeds 1-3. Ordering all close scores by date was also
+tried there: it fixed most pairs, but moved right answers down for newer notes
+about something else.
+
+**Limits.** The fixture names its pairs this way, so the gain is for that habit;
+an outdated note under an unrelated name isn't detected. Notes last written
+within a day of each other keep their order, because an import stamps them all at
+once. The release benchmark writes its notes that way, so it doesn't show this.
+
 ## Matching by meaning
 
 `openrecall semantic on` adds a static embedding model (potion-base-8M, MIT) to

@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   FLOORS,
   RecallIndex,
+  rankEntriesDetailed,
   rankMemories,
   rankMemoriesDetailed,
   stemTerm,
@@ -626,5 +627,98 @@ describe('tokenizeAll', () => {
     expect(all).not.toContain('i')
     for (const t of topical)
       expect(`${t} in tokenizeAll: ${all.includes(t)}`).toBe(`${t} in tokenizeAll: true`)
+  })
+})
+
+describe('an outdated note beside its replacement', () => {
+  type Note = [key: string, updatedAt: string | undefined, body: string, namespace?: string]
+  const order = (notes: Note[], query = 'which port does ember listen on', limit = 5) =>
+    rankEntriesDetailed(
+      query,
+      notes.map(([key, updatedAt, content, namespace]) => ({ key, updatedAt, content, namespace })),
+      limit,
+    ).results.map(r => (r.namespace ? `${r.namespace}:${r.key}` : r.key))
+  // The outdated note is the shorter one, so words alone put it first.
+  const OLD = 'Ember listens on port 4000.'
+  const NEW = 'Ember listens on port 5000. It moved when the proxy in front of it was replaced.'
+  const PLAIN = 'reference/port-ember.md'
+
+  test('the current one leads, whichever of the two carries the date', () => {
+    const added: Note[] = [
+      [PLAIN, '2026-02-01T00:00:00Z', OLD],
+      ['reference/port-ember-2026-08.md', '2026-08-09T00:00:00Z', NEW],
+    ]
+    expect(order(added)).toEqual(['reference/port-ember-2026-08.md', PLAIN])
+    expect(order(added, undefined, 1)).toEqual(['reference/port-ember-2026-08.md'])
+    // Archived under its date, then touched again long after the new one.
+    const archived: Note[] = [
+      ['reference/port-ember-2025-10.md', '2026-11-01T00:00:00Z', OLD],
+      [PLAIN, '2026-08-09T00:00:00Z', NEW],
+    ]
+    expect(order(archived)).toEqual([PLAIN, 'reference/port-ember-2025-10.md'])
+  })
+
+  test('without a reason to call one newer, the match decides', () => {
+    const dated = 'reference/port-ember-2026-08.md'
+    const cases: [string | undefined, string | undefined][] = [
+      ['2026-12-01T00:00:00Z', '2026-12-01T00:00:05Z'], // imported together
+      [undefined, '2026-08-09T00:00:00Z'],
+      ['2026-02-01T00:00:00Z', undefined],
+    ]
+    for (const [a, b] of cases)
+      expect(
+        order([
+          [PLAIN, a, OLD],
+          [dated, b, NEW],
+        ]),
+      ).toEqual([PLAIN, dated])
+  })
+
+  test('an import, which stamps everything at once, says nothing about age', () => {
+    const copy = 'reference/port-ember-2025-10.md'
+    const at = (plain: string) =>
+      order([
+        [copy, '2026-12-01T00:00:00Z', OLD],
+        [PLAIN, plain, NEW],
+      ])
+    expect(at('2026-12-01T00:00:05Z')).toEqual([copy, PLAIN])
+    expect(at('2026-12-02T00:00:00Z')).toEqual([PLAIN, copy])
+  })
+
+  test('a newer note about something else does not move up', () => {
+    const early = '2026-01-01T00:00:00Z'
+    const late = '2026-12-01T00:00:00Z'
+    const others: Note[] = [
+      ['reference/port-birch.md', late, NEW],
+      ['project/port-ember.md', late, NEW],
+      ['reference/port-ember-tls.md', late, NEW],
+      ['reference/port-ember-44.md', late, NEW],
+    ]
+    for (const other of others) expect(order([[PLAIN, early, OLD], other])[0]).toBe(PLAIN)
+    // The same name in another project is another note.
+    expect(
+      order([
+        [PLAIN, early, OLD, 'a'],
+        [PLAIN, late, NEW, 'b'],
+      ])[0],
+    ).toBe(`a:${PLAIN}`)
+    // Entries of a log share a one-word topic; they do not replace each other.
+    expect(
+      order([
+        ['journal/2026-01-05.md', early, OLD],
+        ['journal/2026-11-30.md', late, NEW],
+      ])[0],
+    ).toBe('journal/2026-01-05.md')
+  })
+
+  test('a question that names the date gets that note', () => {
+    const notes: Note[] = [
+      ['reference/port-ember-2025-10.md', '2025-10-09T00:00:00Z', OLD],
+      [PLAIN, '2026-08-09T00:00:00Z', NEW],
+    ]
+    expect(order(notes)[0]).toBe(PLAIN)
+    expect(order(notes, 'which port did ember listen on in 2025-10')[0]).toBe(
+      'reference/port-ember-2025-10.md',
+    )
   })
 })

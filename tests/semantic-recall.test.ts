@@ -172,6 +172,34 @@ describe('recall by meaning', () => {
     }
   })
 
+  test('the current note leads its outdated copy, by words and by meaning, at any limit', async () => {
+    const entries = {
+      'feedback/pr-size.md': 'Keep changes under 150 lines.',
+      'feedback/pr-size-2026-08.md':
+        'Keep changes under 300 lines. The old limit split work badly.',
+    }
+    const updatedAt = {
+      'feedback/pr-size.md': '2026-02-01T00:00:00Z',
+      'feedback/pr-size-2026-08.md': '2026-08-09T00:00:00Z',
+    }
+    const c = {
+      async pull(namespace: string) {
+        return { namespace, version: 1, entries, updatedAt }
+      },
+    } as unknown as MemoryClient
+    for (const [q, m] of [
+      ['changes under lines', null],
+      ['changes under lines', model],
+      [asked, model],
+    ] as const) {
+      const all = (await makeTools(c, 'user:me', m).recall(q)).text
+      expect(all.indexOf('under 300')).toBeGreaterThan(0)
+      expect(all.indexOf('under 150')).toBeGreaterThan(all.indexOf('under 300'))
+      const one = (await makeTools(c, 'user:me', m).recall(q, undefined, 1)).text
+      expect(one).toContain('under 300')
+    }
+  })
+
   test('shows the paragraph that is close, and the close part of a long one', async () => {
     const recall = async (body: string) => {
       const one = {

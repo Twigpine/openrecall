@@ -33,7 +33,7 @@ export type MemoryEntry = {
   key: string
   content: string
   namespace?: string
-  /** ISO 8601 time of the entry's last write, when the caller knows it. Carried, not scored. */
+  /** ISO 8601 time of the entry's last write, when the caller knows it. Orders notes on one topic; never scored. */
   updatedAt?: string
 }
 export type ScoredEntry = MemoryEntry & {
@@ -630,6 +630,77 @@ export function applyFloors(scored: ScoredEntry[], floors: Floors = FLOORS): Sco
   return kept
 }
 
+const DAY = 86_400_000
+const KEY_DATE = /(?<!\d)(20\d{2})(?:-(0[1-9]|1[0-2])(?:-(0[1-9]|[12]\d|3[01]))?)?(?!\d)/g
+
+/**
+ * What a key says its note is about: its path without dates, or '' when that is
+ * a single word, which is too little to call two notes the same (a journal of
+ * bare dates is all "journal").
+ */
+function topicOf(key: string): string {
+  const words = tokenizeAll(key.replace(/\.md$/i, '').replace(KEY_DATE, ' '))
+  const unique = [...new Set(words)].sort()
+  return unique.length < 2 ? '' : unique.join(' ')
+}
+
+/** The date written in a key, and the end of the day, month or year it names. */
+function keyDate(key: string): { text: string; end: number } | null {
+  const m = [...key.matchAll(KEY_DATE)].at(-1)
+  if (!m) return null
+  const [text, y, mo, d] = m
+  const end = d
+    ? Date.UTC(+y, +(mo as string) - 1, +d + 1)
+    : mo
+      ? Date.UTC(+y, +mo, 1)
+      : Date.UTC(+y + 1, 0, 1)
+  return { text, end }
+}
+
+/**
+ * Put the current note above an outdated one on the same topic.
+ *
+ * Agents often write `port-2026-08.md` beside `port.md` instead of updating it,
+ * or keep the old text under a dated name. Both match a question equally well,
+ * so their order is a coin flip and half the time the outdated answer leads.
+ * When two results in one namespace differ only by a date in the key, the one
+ * written later goes directly above the other. Nothing else moves: sorting all
+ * close scores by date fixes these pairs too, but demotes right answers for
+ * newer notes about something else.
+ *
+ * A dated note counts as no newer than its date, so tidying up an old copy does
+ * not make it current. Notes last written within a day of each other are left
+ * alone, since an import stamps everything at once. So is a note whose date the
+ * question asks for.
+ */
+function currentFirst(ranked: ScoredEntry[], query: string): ScoredEntry[] {
+  const out: ScoredEntry[] = []
+  const seen = new Map<string, ScoredEntry[]>()
+  for (const e of ranked) {
+    const topic = topicOf(e.key)
+    const written = Date.parse(e.updatedAt ?? '')
+    if (topic === '' || Number.isNaN(written)) {
+      out.push(e)
+      continue
+    }
+    const when = Math.min(written, keyDate(e.key)?.end ?? written)
+    const id = `${e.namespace ?? ''}|${topic}`
+    const older = (seen.get(id) ?? []).filter(o => {
+      const at = Date.parse(o.updatedAt as string)
+      const dated = keyDate(o.key)
+      return (
+        Math.abs(written - at) >= DAY &&
+        when > Math.min(at, dated?.end ?? at) &&
+        !(dated && query.includes(dated.text))
+      )
+    })
+    const to = older.length ? Math.min(...older.map(o => out.indexOf(o))) : out.length
+    out.splice(to, 0, e)
+    seen.set(id, [...(seen.get(id) ?? []), e])
+  }
+  return out
+}
+
 const entryId = (e: { namespace?: string; key: string }) => `${e.namespace ?? ''}|${e.key}`
 
 /** How deep each ranking is read when two are combined, and the usual damping for doing it. */
@@ -655,6 +726,7 @@ function fuse(
   kept: ScoredEntry[],
   meant: ScoredEntry[],
   limit: number,
+  query: string,
 ): ScoredEntry[] {
   const strong = (kept[0]?.norm ?? 0) >= FLOORS.TOP_FLOOR
   const votes = new Map<string, number>()
@@ -666,10 +738,15 @@ function fuse(
       byId.set(entryId(e), e)
     }
   }
-  const ids = [...votes].sort((a, b) => b[1] - a[1]).map(([id]) => id)
-  if (kept[0]) {
+  const byVotes = [...votes].sort((a, b) => b[1] - a[1])
+  const ids = currentFirst(
+    byVotes.map(([id]) => byId.get(id) as ScoredEntry),
+    query,
+  ).map(entryId)
+  const best = currentFirst(kept, query)[0]
+  if (best) {
     const last = limit - 1
-    const at = ids.indexOf(entryId(kept[0]))
+    const at = ids.indexOf(entryId(best))
     if (at > last) ids.splice(last, 0, ...ids.splice(at, 1))
   }
   const relevant = new Set(kept.map(entryId))
@@ -946,7 +1023,7 @@ export class RecallIndex {
     const kept = applyFloors(scored)
     const meant = embedder ? RecallIndex.byMeaning(indexes, scored, query, embedder) : []
     if (meant.length > 0) {
-      const results = fuse(scored, kept, meant, limit)
+      const results = fuse(scored, kept, meant, limit, query)
       const relevant = results.filter(r => !r.possible).length
       return {
         results,
@@ -964,7 +1041,7 @@ export class RecallIndex {
         reason: 'below-floor',
       }
     return {
-      results: kept.slice(0, limit),
+      results: currentFirst(kept, query).slice(0, limit),
       searched,
       belowFloor: searched - kept.length,
       trimmedByLimit: Math.max(0, kept.length - limit),
