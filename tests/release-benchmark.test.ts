@@ -13,7 +13,7 @@ import {
   sha256,
   tasks,
 } from '../scripts/release-bench/fixtures.ts'
-import { published, references } from '../scripts/release-bench/release.ts'
+import { PUBLISH_WAIT_MS, published, references } from '../scripts/release-bench/release.ts'
 import { environment, evaluator, summary, validate } from '../scripts/release-bench/run.ts'
 import { type Card, compare, type Session, score } from '../scripts/release-bench/score.ts'
 
@@ -182,7 +182,7 @@ describe('after npm publish', () => {
 
   /** Answers in order, repeating the last one. */
   function npm(...answers: (() => Response)[]) {
-    const seen = { calls: 0, waited: 0, url: '' }
+    const seen = { calls: 0, clock: 0, url: '' }
     return {
       seen,
       get: async (url: string) => {
@@ -191,8 +191,9 @@ describe('after npm publish', () => {
         return answer()
       },
       pause: async (ms: number) => {
-        seen.waited += ms
+        seen.clock += ms
       },
+      now: () => seen.clock,
     }
   }
   const missing = () => new Response('version not found', { status: 404 })
@@ -217,7 +218,19 @@ describe('after npm publish', () => {
   test('gives npm half an hour, then says how to recover', async () => {
     const n = npm(missing)
     await expect(published(archive, '0.3.1', n)).rejects.toThrow('re-run this job')
-    expect(n.seen.waited).toBeGreaterThanOrEqual(29 * 60_000)
+    expect(n.seen.clock).toBe(PUBLISH_WAIT_MS)
+    expect(n.seen.calls).toBe(90)
+  })
+
+  test('counts slow requests, so the wait never runs over', async () => {
+    const n = npm(missing)
+    const get = async (url: string, ms: number) => {
+      n.seen.clock += ms // every request runs into its timeout
+      return n.get(url)
+    }
+    await expect(published(archive, '0.3.1', { ...n, get })).rejects.toThrow('still not on npm')
+    expect(n.seen.clock).toBe(PUBLISH_WAIT_MS)
+    expect(n.seen.calls).toBeLessThan(60)
   })
 
   test('fails at once when npm serves other bytes', async () => {
