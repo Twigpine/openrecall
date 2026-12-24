@@ -212,7 +212,7 @@ describe('after npm publish', () => {
     )
     await published(archive, '0.3.1', n)
     expect(n.seen.calls).toBe(5)
-    expect(n.seen.url).toBe('https://registry.npmjs.org/@twigpine%2fopenrecall/0.3.1')
+    expect(n.seen.url).toBe('https://registry.npmjs.org/%40twigpine%2Fopenrecall/0.3.1')
   })
 
   test('gives npm half an hour, then says how to recover', async () => {

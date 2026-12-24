@@ -117,7 +117,7 @@ export async function published(
   } = {},
 ) {
   const expected = `sha512-${createHash('sha512').update(readFileSync(archive)).digest('base64')}`
-  const url = `https://registry.npmjs.org/${pkg.replace('/', '%2f')}/${version}`
+  const url = `https://registry.npmjs.org/${encodeURIComponent(pkg)}/${version}`
   const deadline = now() + PUBLISH_WAIT_MS
   let last = ''
   for (let left = PUBLISH_WAIT_MS; left > 0; left = deadline - now()) {
