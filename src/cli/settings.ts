@@ -32,6 +32,8 @@ export type ConfigFile = {
   scan?: ScanMode
   /** `false` turns off the in-memory plaintext cache and the on-disk ciphertext mirror. */
   cache?: boolean
+  /** `true` adds matching by meaning to recall; see src/cli/semantic.ts. */
+  semantic?: boolean
 }
 
 export type Settings = {
@@ -52,6 +54,8 @@ export type Settings = {
    * OPENRECALL_CACHE=off or the config file says `"cache": false`.
    */
   cache: boolean
+  /** Whether recall also matches by meaning. Off unless asked for. */
+  semantic: boolean
 }
 
 type Env = Record<string, string | undefined>
@@ -65,6 +69,7 @@ export const OVERRIDE_VARS = [
   'OPENRECALL_NAMESPACE',
   'OPENRECALL_SCAN',
   'OPENRECALL_CACHE',
+  'OPENRECALL_SEMANTIC',
 ] as const
 
 function clean(v: string | undefined): string | undefined {
@@ -192,20 +197,25 @@ export function resolveSettings(env: Env = process.env): Settings {
     namespace: pick('OPENRECALL_NAMESPACE', file.namespace) ?? DEFAULT_NAMESPACE,
     scan: validateScan(pick('OPENRECALL_SCAN', file.scan) ?? 'block'),
     dataDir: resolve(clean(env.OPENRECALL_DATA_DIR) ?? join(home, 'data')),
-    cache: cacheEnabled(clean(env.OPENRECALL_CACHE), file.cache),
+    cache: enabled('OPENRECALL_CACHE', env, file.cache !== false),
+    semantic: enabled('OPENRECALL_SEMANTIC', env, file.semantic === true),
   }
 }
 
 /**
  * Explicit environment switches override the file. An invalid switch must
- * surface at startup because it decides whether a disk mirror is written.
+ * surface at startup because one of them decides whether a disk mirror is written.
  */
-function cacheEnabled(envValue: string | undefined, fileValue: boolean | undefined): boolean {
-  if (envValue === undefined) return fileValue !== false
-  const value = envValue.toLowerCase()
+function enabled(
+  name: 'OPENRECALL_CACHE' | 'OPENRECALL_SEMANTIC',
+  env: Env,
+  otherwise: boolean,
+): boolean {
+  const value = clean(env[name])?.toLowerCase()
+  if (value === undefined) return otherwise
   if (['off', 'false', '0', 'no'].includes(value)) return false
   if (['on', 'true', '1', 'yes'].includes(value)) return true
-  throw new Error('OPENRECALL_CACHE must be on or off (also accepts true/false, yes/no, 1/0)')
+  throw new Error(`${name} must be on or off (also accepts true/false, yes/no, 1/0)`)
 }
 
 /**

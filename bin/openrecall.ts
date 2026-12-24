@@ -11,6 +11,7 @@
  *   openrecall pull <dir> [namespace]   download + decrypt into <dir>
  *   openrecall sync <dir> [namespace]   bidirectional mirror (newest write wins)
  *   openrecall mcp                      run the stdio MCP server (memory tools)
+ *   openrecall semantic [on|off]        match notes by meaning as well as by words
  *   openrecall hook session-start       print memory for an agent's session-start hook
  *   openrecall serve                    run the openrecall server (needs Bun)
  *
@@ -48,6 +49,7 @@ import {
   type WatchHandle,
   watchDirectory,
 } from '../src/cli/sync.ts'
+import type { Embedder } from '../src/mcp/embed.ts'
 import type { Timings } from '../src/mcp/tools.ts'
 import { validateNamespace } from '../src/namespace.ts'
 import { version } from '../src/version.ts'
@@ -136,6 +138,23 @@ async function cmdInit(args: Args) {
   console.log('\nnext: openrecall setup        # connect your agents')
 }
 
+async function cmdSemantic(change?: 'on' | 'off') {
+  const { installModel, loadModel, MODEL, modelDir } = await import('../src/cli/semantic.ts')
+  const { home, configPath } = resolveSettings()
+  if (change === 'on') {
+    console.log(`model      ${MODEL} (about 30 MB, from huggingface.co, checksum verified)`)
+    const fetched = await installModel(home)
+    await loadModel(home)
+    console.log(`           ${fetched ? 'installed' : 'already installed'} → ${modelDir(home)}`)
+  }
+  if (change) writeConfigFile(home, { ...readConfigFile(configPath), semantic: change === 'on' })
+  const { semantic } = resolveSettings()
+  console.log(`semantic   ${semantic ? 'on' : 'off'}`)
+  if (change && semantic !== (change === 'on'))
+    console.log('           OPENRECALL_SEMANTIC is set and overrides the config file')
+  if (change) console.log('\nRestart each agent (or start a new session) to apply it.')
+}
+
 async function cmdStatus(timings: boolean) {
   const s = resolveSettings()
   console.log(
@@ -157,6 +176,7 @@ async function cmdStatus(timings: boolean) {
   console.log(`api key    ${s.apiKey ? 'set' : 'none'}`)
   console.log(`scan       ${s.scan}`)
   if (!s.cache) console.log('cache      off')
+  console.log(`semantic   ${s.semantic ? 'on' : 'off'}`)
   const overrides = envOverrides()
   if (overrides.length)
     console.log(`env        ${overrides.join(', ')} (overriding the config file)`)
@@ -164,7 +184,10 @@ async function cmdStatus(timings: boolean) {
   const hashes = await client.hashes(s.namespace)
   const n = Object.keys(hashes).length
   console.log(`\nok — ${n} ${n === 1 ? 'entry' : 'entries'} in ${s.namespace}`)
-  if (timings) await printTimings(client, s.namespace)
+  if (timings) {
+    const { embedderFor } = await import('../src/cli/semantic.ts')
+    await printTimings(client, s.namespace, await embedderFor(s, m => console.log(m)))
+  }
 }
 
 /**
@@ -181,9 +204,13 @@ const SLO = { entries: 2000, p50Ms: 50, p95Ms: 200 }
  * generic on purpose, so the numbers describe the namespace and not one lucky
  * query.
  */
-async function printTimings(client: Awaited<ReturnType<typeof makeClient>>, ns: string) {
+async function printTimings(
+  client: Awaited<ReturnType<typeof makeClient>>,
+  ns: string,
+  embedder: Embedder | null,
+) {
   const { makeTools } = await import('../src/mcp/tools.ts')
-  const tools = makeTools(client, ns)
+  const tools = makeTools(client, ns, embedder)
   const probe = 'project conventions and user preferences'
   const sample = async () => {
     const r = await tools.recall(probe)
@@ -500,6 +527,10 @@ try {
       // nothing.
       await (await import('../src/mcp/server.ts')).main()
       break
+    case 'semantic':
+      if (a !== undefined && a !== 'on' && a !== 'off') usage()
+      await cmdSemantic(a)
+      break
     case 'hook': {
       if (a !== 'session-start') usage()
       await (await import('../src/cli/hook.ts')).runSessionStartHook()
@@ -546,6 +577,8 @@ function usage(code = 1): never {
       '                                       --prune deletes remote entries whose local file a\n' +
       '                                       previous sync of this pair saw unchanged\n' +
       '  openrecall mcp                       run the stdio MCP server (memory tools)\n' +
+      '  openrecall semantic [on|off]         match notes by meaning as well as by words\n' +
+      '                                       (on downloads a 30 MB model once)\n' +
       '  openrecall hook session-start        print memory for an agent session-start hook (setup adds it)\n' +
       '  openrecall serve                     run the openrecall server (needs Bun)',
   )

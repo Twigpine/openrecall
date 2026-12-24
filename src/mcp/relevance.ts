@@ -24,6 +24,7 @@
  * back empty rather than with whatever scored highest among the noise.
  */
 
+import { closeness, type Embedder } from './embed.ts'
 import { matchFrontmatter } from './frontmatter-block.ts'
 
 export { stripFrontmatter as stripFrontmatterText } from './frontmatter-block.ts'
@@ -46,6 +47,8 @@ export type ScoredEntry = MemoryEntry & {
    * namespace and a 2,000-entry one.
    */
   norm?: number
+  /** Returned for its meaning alone: the keyword floor would have withheld it. */
+  possible?: true
 }
 
 /**
@@ -408,6 +411,8 @@ type Doc = {
   tf: Map<string, TermFrequency>
   /** Words per field (compounds excluded), what the length normalization reads. */
   len: number[]
+  /** Meaning vectors, one per passage. Absent until a recall needs them. */
+  passages?: Float32Array[]
 }
 
 /** The five token lists of a note and the word count of each. */
@@ -623,6 +628,55 @@ export function applyFloors(scored: ScoredEntry[], floors: Floors = FLOORS): Sco
       kept.push(r)
   }
   return kept
+}
+
+const entryId = (e: { namespace?: string; key: string }) => `${e.namespace ?? ''}|${e.key}`
+
+/** How deep each ranking is read when two are combined, and the usual damping for doing it. */
+const FUSE_DEPTH = 100
+const FUSE_K = 60
+
+/**
+ * Combine the keyword ranking with the ranking by meaning.
+ *
+ * When keywords answer the question, both rankings vote (reciprocal rank
+ * fusion), so an exact match keeps its place. When only a clear lead over the
+ * runner-up let a weak top hit through, just the entries that cleared the floor
+ * vote. When none did, a one-word overlap is noise that would outvote the right
+ * note, so meaning decides alone. Entries the keyword floor would have withheld
+ * are marked `possible`: meaning always finds a nearest note, and nearest is not
+ * the same as relevant.
+ *
+ * The best keyword answer always stays among the first `limit` results. Recall
+ * keeps room for it under its size cap, wherever in the list it lands.
+ */
+function fuse(
+  scored: ScoredEntry[],
+  kept: ScoredEntry[],
+  meant: ScoredEntry[],
+  limit: number,
+): ScoredEntry[] {
+  const strong = (kept[0]?.norm ?? 0) >= FLOORS.TOP_FLOOR
+  const votes = new Map<string, number>()
+  const byId = new Map<string, ScoredEntry>()
+  const lists = [strong ? scored.filter(e => e.score > 0) : kept, meant]
+  for (const list of lists) {
+    for (const [i, e] of list.slice(0, FUSE_DEPTH).entries()) {
+      votes.set(entryId(e), (votes.get(entryId(e)) ?? 0) + 1 / (FUSE_K + i + 1))
+      byId.set(entryId(e), e)
+    }
+  }
+  const ids = [...votes].sort((a, b) => b[1] - a[1]).map(([id]) => id)
+  if (kept[0]) {
+    const last = limit - 1
+    const at = ids.indexOf(entryId(kept[0]))
+    if (at > last) ids.splice(last, 0, ...ids.splice(at, 1))
+  }
+  const relevant = new Set(kept.map(entryId))
+  return ids.slice(0, limit).map(id => {
+    const e = byId.get(id) as ScoredEntry
+    return relevant.has(id) ? e : { ...e, possible: true }
+  })
 }
 
 /**
@@ -852,16 +906,55 @@ export class RecallIndex {
     return { scored, searched, terms }
   }
 
+  /** Every scored entry the model can read, closest in meaning first. */
+  private static byMeaning(
+    indexes: RecallIndex[],
+    scored: ScoredEntry[],
+    query: string,
+    embedder: Embedder,
+  ): ScoredEntry[] {
+    const q = embedder.query(query)
+    if (!q) return []
+    const near = new Map<string, number>()
+    for (const idx of indexes) {
+      for (const d of idx.docs.values()) {
+        if (!d.candidate) continue
+        // Computed on first use and dropped with the document, like its terms.
+        d.passages ??= embedder.note(d.content)
+        if (d.passages.length > 0) near.set(entryId(d), closeness(q, d.passages))
+      }
+    }
+    return scored
+      .filter(e => near.has(entryId(e)))
+      .sort((a, b) => (near.get(entryId(b)) as number) - (near.get(entryId(a)) as number))
+  }
+
   /**
    * Rank the union of the given indexes against `query`, with the counts the
    * no-match message needs. This is the one scoring path: `rankEntriesDetailed`
    * builds a transient index and calls it.
    */
-  static rank(indexes: RecallIndex[], query: string, limit = 5): RankedResult {
+  static rank(
+    indexes: RecallIndex[],
+    query: string,
+    limit = 5,
+    embedder?: Embedder | null,
+  ): RankedResult {
     const { scored, searched, terms } = RecallIndex.scoreAll(indexes, query)
     if (terms.length === 0)
       return { results: [], searched, belowFloor: 0, trimmedByLimit: 0, reason: 'no-content-terms' }
     const kept = applyFloors(scored)
+    const meant = embedder ? RecallIndex.byMeaning(indexes, scored, query, embedder) : []
+    if (meant.length > 0) {
+      const results = fuse(scored, kept, meant, limit)
+      const relevant = results.filter(r => !r.possible).length
+      return {
+        results,
+        searched,
+        belowFloor: searched - kept.length,
+        trimmedByLimit: kept.length - relevant,
+      }
+    }
     if (kept.length === 0)
       return {
         results: [],
