@@ -226,10 +226,27 @@ export function makeServer(binding: ServerBinding): McpServer {
     }),
   )
 
+  // What clients go by when deciding whether to ask the user first. Without
+  // these, Codex treats a read as a possible write and `codex exec` cancels it.
+  const READS = { readOnlyHint: true, openWorldHint: false }
+  const ADDS = {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  }
+  const REPLACES = {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  }
+
   server.registerTool(
     'memory_save',
     {
       title: 'Save a memory',
+      annotations: REPLACES,
       description:
         'Persist a durable fact to encrypted memory. Use for stable facts (user preferences, project decisions, conventions) — not transient chatter. Overwrites the entry at `key`, unless it changed since this session last read it: then the save is refused as stale, and you should read the key with memory_get, merge, and save again.',
       inputSchema: {
@@ -255,6 +272,7 @@ export function makeServer(binding: ServerBinding): McpServer {
     'memory_recall',
     {
       title: 'Recall relevant memories',
+      annotations: READS,
       description:
         'Search stored memory with a natural-language query. Returns one bounded region per matching entry, ranked: the part of the entry that matches, capped in size, under the entry key, not the entry itself. Any hit marked as a region has more behind it, so call `memory_get` with that key when you need the full entry. If nothing matches you get the number of entries searched and what to do next. Call this before answering when prior context might help.',
       inputSchema: {
@@ -284,6 +302,7 @@ export function makeServer(binding: ServerBinding): McpServer {
     'memory_project',
     {
       title: 'Open a project memory scope',
+      annotations: ADDS,
       description:
         'Register or reopen a project in the encrypted project directory. Returns stable project and shared namespaces for organizing subsequent tool calls; does not change defaults or move existing entries. Use this to register a new ID or obtain namespaces for writing.',
       inputSchema: {
@@ -297,6 +316,7 @@ export function makeServer(binding: ServerBinding): McpServer {
     'memory_projects',
     {
       title: 'List known projects',
+      annotations: READS,
       description:
         'List the encrypted project directory with project IDs and their namespaces. Reads directory metadata, not the memories of other projects. Use before registering a project under another name.',
       inputSchema: {
@@ -311,6 +331,7 @@ export function makeServer(binding: ServerBinding): McpServer {
     'memory_search',
     {
       title: 'Search memories',
+      annotations: READS,
       description: 'Literal keyword/substring search over memory keys and content.',
       inputSchema: {
         query: z.string().describe('Substring to search for.'),
@@ -324,6 +345,7 @@ export function makeServer(binding: ServerBinding): McpServer {
     'memory_get',
     {
       title: 'Read one memory entry',
+      annotations: READS,
       description:
         'Return the full, untruncated body of a single memory entry by key. Use it when recall or search shows an entry you need in full. One key per call; use `memory_list` to find the keys that exist.',
       inputSchema: {
@@ -338,6 +360,7 @@ export function makeServer(binding: ServerBinding): McpServer {
     'memory_list',
     {
       title: 'List memory entries',
+      annotations: READS,
       description: 'List the entry keys stored in a namespace (no content downloaded).',
       inputSchema: {
         namespace: z.string().optional().describe(`Namespace (default: ${defaultNamespace}).`),
@@ -350,6 +373,7 @@ export function makeServer(binding: ServerBinding): McpServer {
     'memory_delete',
     {
       title: 'Delete a memory',
+      annotations: REPLACES,
       description: 'Remove one entry from a namespace.',
       inputSchema: {
         key: z.string().describe('Entry key to delete.'),
