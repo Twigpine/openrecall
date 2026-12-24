@@ -150,7 +150,7 @@ See [performance](performance.md#matching-by-meaning) for measurements.
 | Claude Code | `claude mcp add --scope user` | skill in `~/.claude/skills`, MCP instructions, session-start hook |
 | Zero | `zero mcp add` | skill in `~/.agents/skills` |
 | OpenClaude | `openclaude mcp add -s user` | skill in `~/.agents/skills`, MCP instructions, session-start hook |
-| Codex | `codex mcp add` | skill in `~/.codex/skills`, session-start hook |
+| Codex | `codex mcp add`; later runs update that entry and keep your tool approvals | skill in `~/.codex/skills`, session-start hook |
 | Cursor | `~/.cursor/mcp.json` | MCP instructions and the `memory_guide` prompt |
 | Gemini CLI | `~/.gemini/settings.json` | MCP instructions |
 | opencode | `~/.config/opencode/opencode.json` (`mcp`, `type: local`) | MCP instructions |

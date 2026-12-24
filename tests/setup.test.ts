@@ -25,6 +25,7 @@ import {
   type Launch,
   launchCommand,
   PORTABLE_WARNING,
+  repointCodex,
   runSetup,
 } from '../src/cli/setup.ts'
 import { SKILL_MARKDOWN } from '../src/mcp/guide.ts'
@@ -184,6 +185,72 @@ describe('openrecall setup', () => {
       const doc = readJson(join(home, '.codex', 'hooks.json'))
       expect(doc.hooks.SessionStart[0].hooks[0].command).toEndWith('hook session-start')
       expect(lines.join('\n')).toContain('/hooks')
+    })
+  })
+
+  describe('codex, when it already has an entry', () => {
+    const OLD = [
+      'model = "x"',
+      '',
+      '[mcp_servers.other]',
+      'command = "keep"',
+      'args = ["me"]',
+      '',
+      '[mcp_servers.openrecall]',
+      'command = "/old/node"',
+      `args = ["/old/openrecall.js", 'mcp']`,
+      'startup_timeout_sec = 20',
+      '',
+      '[mcp_servers.openrecall.tools.memory_save]',
+      'approval_mode = "approve"',
+      '',
+    ].join('\n')
+
+    test('only the launcher changes; approvals, timeouts and the file mode stay', async () => {
+      stub('codex')
+      const cfg = join(home, '.codex', 'config.toml')
+      mkdirSync(dirname(cfg))
+      writeFileSync(cfg, OLD)
+      chmodSync(cfg, 0o600)
+      expect(await run(['codex'], false)).toBe(true)
+      expect(readFileSync(cfg, 'utf8')).toBe(OLD)
+
+      expect(await run(['codex'])).toBe(true)
+      const now = readFileSync(cfg, 'utf8')
+      expect(now).toBe(
+        OLD.replace('"/old/node"', '"/opt/node/bin/node"').replace(
+          `["/old/openrecall.js", 'mcp']`,
+          '["/opt/openrecall/dist/openrecall.js", "mcp"]',
+        ),
+      )
+      expect(calls()).toEqual([])
+      expect(statSync(cfg).mode & 0o777).toBe(0o600)
+      expect(readFileSync(`${cfg}.openrecall-bak`, 'utf8')).toBe(OLD)
+
+      lines = []
+      expect(await run(['codex'])).toBe(true)
+      expect(lines.join('\n')).toContain('already set: MCP server')
+    })
+
+    test('paths are escaped, and CRLF files stay CRLF', () => {
+      const l = { command: 'C:\\node "x"\\node.exe', args: ["O'B", 'mcp'] }
+      const out = repointCodex(OLD.replaceAll('\n', '\r\n'), l) as string
+      expect(Bun.TOML.parse(out)).toMatchObject({
+        mcp_servers: { openrecall: { ...l, startup_timeout_sec: 20 } },
+      })
+      expect(out.replaceAll('\r\n', '')).not.toContain('\n')
+    })
+
+    test('anything but a plain entry is left to codex itself', () => {
+      const l = { command: 'n', args: ['mcp'] }
+      for (const toml of [
+        '',
+        '[mcp_servers.openrecall-dev]\ncommand = "x"\nargs = []',
+        '[mcp_servers.openrecall]\nurl = "https://example.com"',
+        '[mcp_servers.openrecall]\ncommand = "x"\nargs = [\n  "a",\n]',
+        '[mcp_servers.openrecall]\ncommand = "x"\n[other]\nargs = []',
+      ])
+        expect(repointCodex(toml, l)).toBeNull()
     })
   })
 

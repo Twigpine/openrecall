@@ -97,6 +97,18 @@ for (const l of launchers) {
           'memory_save',
           'memory_search',
         ])
+        // Clients ask the user before a tool that may write, so reads must say so.
+        const hinted = (f: (a: NonNullable<(typeof tools)[number]['annotations']>) => unknown) =>
+          tools.filter(t => t.annotations && f(t.annotations)).map(t => t.name)
+        expect(hinted(a => a.readOnlyHint).sort()).toEqual([
+          'memory_get',
+          'memory_list',
+          'memory_projects',
+          'memory_recall',
+          'memory_search',
+        ])
+        expect(hinted(a => a.destructiveHint).sort()).toEqual(['memory_delete', 'memory_save'])
+        expect(hinted(a => a.openWorldHint === false)).toHaveLength(tools.length)
         expect(c.getInstructions()).toContain('memory_recall')
         const guide = await c.getPrompt({ name: 'memory_guide' })
         const msg = guide.messages[0]?.content as { text: string }

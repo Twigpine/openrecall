@@ -197,6 +197,7 @@ function below(a: string, b: string): boolean {
 type Action =
   | { kind: 'cli'; bin: string; remove: string[]; add: string[] }
   | { kind: 'json'; path: string; snippet: Json; apply: (doc: Json) => boolean; what: string }
+  | { kind: 'codex'; path: string; launch: Launch }
   | { kind: 'skill'; dir: string }
   | { kind: 'manual'; text: string }
   | { kind: 'note'; text: string }
@@ -247,6 +248,37 @@ function cliAdd(bin: string, remove: string[], addPrefix: string[], l: Launch): 
     remove: [...remove, SERVER_NAME],
     add: [...addPrefix, SERVER_NAME, '--', l.command, ...l.args],
   }
+}
+
+/**
+ * Point the OpenRecall entry in a Codex config.toml at `l`, or null when there
+ * is no entry with a plain one-line `command` and `args` to change. Codex's own
+ * `mcp add` replaces the whole entry, which throws away the tool approvals and
+ * timeouts the user set on it, so an existing one is edited in place. A JSON
+ * string or list of strings is also valid TOML.
+ */
+export function repointCodex(toml: string, l: Launch): string | null {
+  const lines = toml.split('\n')
+  const head = lines.findIndex(s => /^\s*\[mcp_servers\.openrecall\]\s*(?:#.*)?$/.test(s))
+  if (head < 0) return null
+  const next = lines.findIndex((s, i) => i > head && /^\s*\[/.test(s))
+  const end = next < 0 ? lines.length : next
+  const find = (re: RegExp) => lines.findIndex((s, i) => i > head && i < end && re.test(s))
+  const string = `(?:"(?:[^"\\\\]|\\\\.)*"|'[^']*')`
+  const command = find(new RegExp(`^\\s*command\\s*=\\s*${string}\\s*$`))
+  const args = find(new RegExp(`^\\s*args\\s*=\\s*\\[\\s*(?:${string}\\s*,?\\s*)*\\]\\s*$`))
+  if (command < 0 || args < 0) return null
+  const eol = (i: number) => (lines[i]?.endsWith('\r') ? '\r' : '')
+  lines[command] = `command = ${JSON.stringify(l.command)}${eol(command)}`
+  lines[args] = `args = [${l.args.map(a => JSON.stringify(a)).join(', ')}]${eol(args)}`
+  return lines.join('\n')
+}
+
+/** Edit the entry Codex already has, or let Codex add its first one. */
+function codexServer(path: string, ctx: Ctx): Action {
+  return existsSync(path) && repointCodex(readFileSync(path, 'utf8'), ctx.launch) !== null
+    ? { kind: 'codex', path, launch: ctx.launch }
+    : cliAdd('codex', ['mcp', 'remove'], ['mcp', 'add'], ctx.launch)
 }
 
 /** How `setup` finds its own hook again; the command changes with every reinstall. */
@@ -457,7 +489,7 @@ export const AGENTS: Agent[] = [
     detect: ctx =>
       onPath('codex', ctx.env) || existsSync(ctx.env.CODEX_HOME || join(ctx.home, '.codex')),
     plan: ctx => [
-      cliAdd('codex', ['mcp', 'remove'], ['mcp', 'add'], ctx.launch),
+      codexServer(join(ctx.env.CODEX_HOME || join(ctx.home, '.codex'), 'config.toml'), ctx),
       { kind: 'skill', dir: join(ctx.env.CODEX_HOME || join(ctx.home, '.codex'), 'skills') },
       ...hookActions(join(ctx.env.CODEX_HOME || join(ctx.home, '.codex'), 'hooks.json'), ctx),
       ...(ctx.hooks
@@ -672,6 +704,25 @@ function perform(a: Action, ctx: Ctx, write: boolean, out: (l: string) => void):
         )
         return false
       }
+    }
+    case 'codex': {
+      const before = readFileSync(a.path, 'utf8')
+      const after = repointCodex(before, a.launch)
+      if (after === null || after === before) {
+        out(`  • already set: MCP server → ${t(a.path)}`)
+        return true
+      }
+      if (!write) {
+        const to = shellQuote([a.launch.command, ...a.launch.args])
+        out(`  · would point the MCP server in ${t(a.path)} to:\n      ${to}`)
+        return true
+      }
+      const mode = statSync(a.path).mode & 0o777
+      copyFileSync(a.path, `${a.path}.openrecall-bak`)
+      writeFileSync(a.path, after)
+      chmodSync(a.path, mode)
+      out(`  ✓ updated MCP server → ${t(a.path)} (backup: .openrecall-bak)`)
+      return true
     }
     case 'skill': {
       const path = join(a.dir, SKILL_NAME, 'SKILL.md')
