@@ -1,6 +1,7 @@
-import { expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -12,7 +13,7 @@ import {
   sha256,
   tasks,
 } from '../scripts/release-bench/fixtures.ts'
-import { references } from '../scripts/release-bench/release.ts'
+import { published, references } from '../scripts/release-bench/release.ts'
 import { environment, evaluator, summary, validate } from '../scripts/release-bench/run.ts'
 import { type Card, compare, type Session, score } from '../scripts/release-bench/score.ts'
 
@@ -170,4 +171,69 @@ test('selects the preceding shipped stable version below a backport and deduplic
   const versions = ['0.3.0', '0.3.2', '0.3.10', '0.3.11-rc.1', '0.4.1']
   expect(references('0.3.1', versions)).toEqual(['0.3.0'])
   expect(references('0.3.11', versions)).toEqual(['0.3.10', '0.3.0'])
+})
+
+describe('after npm publish', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'openrecall-published-'))
+  const archive = join(dir, 'candidate.tgz')
+  writeFileSync(archive, 'tarball')
+  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+  const integrity = `sha512-${createHash('sha512').update('tarball').digest('base64')}`
+
+  /** Answers in order, repeating the last one. */
+  function npm(...answers: (() => Response)[]) {
+    const seen = { calls: 0, waited: 0, url: '' }
+    return {
+      seen,
+      get: async (url: string) => {
+        seen.url = url
+        const answer = answers[Math.min(seen.calls++, answers.length - 1)] as () => Response
+        return answer()
+      },
+      pause: async (ms: number) => {
+        seen.waited += ms
+      },
+    }
+  }
+  const missing = () => new Response('version not found', { status: 404 })
+  const serves = (hash: string) => () => Response.json({ dist: { integrity: hash } })
+  const offline = () => {
+    throw new Error('socket closed')
+  }
+
+  test('waits while npm is still scanning the version', async () => {
+    const n = npm(
+      missing,
+      missing,
+      offline,
+      () => new Response('', { status: 503 }),
+      serves(integrity),
+    )
+    await published(archive, '0.3.1', n)
+    expect(n.seen.calls).toBe(5)
+    expect(n.seen.url).toBe('https://registry.npmjs.org/@twigpine%2fopenrecall/0.3.1')
+  })
+
+  test('gives npm half an hour, then says how to recover', async () => {
+    const n = npm(missing)
+    await expect(published(archive, '0.3.1', n)).rejects.toThrow('re-run this job')
+    expect(n.seen.waited).toBeGreaterThanOrEqual(29 * 60_000)
+  })
+
+  test('fails at once when npm serves other bytes', async () => {
+    const n = npm(serves('sha512-other'))
+    await expect(published(archive, '0.3.1', n)).rejects.toThrow('different tarball')
+    expect(n.seen.calls).toBe(1)
+  })
+
+  test('the release workflow asks npm for a new version only through that wait', () => {
+    const yml = readFileSync(join(import.meta.dir, '../.github/workflows/release.yml'), 'utf8')
+    const code = yml.replace(/^\s*#.*$/gm, '')
+    const [, after, ...more] = code.split('- name: Publish to npm')
+    expect(more).toEqual([])
+    const [publish, ...rest] = (after as string).split(/^ {6}- /m)
+    expect(publish).toContain('npm publish')
+    expect(rest[0]).toContain('release.ts published "$RUNNER_TEMP/benchmark"')
+    expect(rest.join('')).not.toMatch(/npm (?:view|install|i|pack|dist-tag)\b|npx |registry\.npmjs/)
+  })
 })
