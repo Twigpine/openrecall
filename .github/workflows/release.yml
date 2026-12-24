@@ -191,12 +191,11 @@ jobs:
             npm publish "$RUNNER_TEMP/benchmark/candidate.tgz" --access public --ignore-scripts --tag backport
           fi
 
+      # npm serves a new version only after scanning it, minutes after the
+      # publish succeeds. This waits for that; tests/release-benchmark.test.ts
+      # keeps any other step from asking npm for the version too early.
       - name: Verify the distributed tarball matches the benchmark
-        run: |
-          v=$(node -p "require('./package.json').version")
-          expected="sha512-$(openssl dgst -sha512 -binary "$RUNNER_TEMP/benchmark/candidate.tgz" | openssl base64 -A)"
-          actual=$(npm view "@twigpine/openrecall@$v" dist.integrity)
-          test "$expected" = "$actual"
+        run: bun scripts/release-bench/release.ts published "$RUNNER_TEMP/benchmark"
 
       # Standalone binaries, for a machine with neither Bun nor Node. Bun
       # cross-compiles every target from one runner. They are handed to the

@@ -96,10 +96,58 @@ export function check(dir: string, sha: string, version: string) {
       throw Error('Incompatible Markdown summary')
   }
 }
+
+/** The longest `published` runs, slow requests included. npm's scan has taken 5 to 15 minutes. */
+export const PUBLISH_WAIT_MS = 30 * 60_000
+
+/**
+ * Wait until npm serves `version`, then require it to be the benchmarked
+ * tarball. npm scans a new version for malware before serving it, so for
+ * minutes after a successful publish the version is a 404. Only a visible
+ * version with other bytes fails at once; everything else is worth another try.
+ */
+export async function published(
+  archive: string,
+  version: string,
+  {
+    get = (url: string, ms: number): Promise<Response> =>
+      fetch(url, { signal: AbortSignal.timeout(ms) }),
+    pause = (ms: number): Promise<unknown> => Bun.sleep(ms),
+    now = () => performance.now(),
+  } = {},
+) {
+  const expected = `sha512-${createHash('sha512').update(readFileSync(archive)).digest('base64')}`
+  const url = `https://registry.npmjs.org/${encodeURIComponent(pkg)}/${version}`
+  const deadline = now() + PUBLISH_WAIT_MS
+  let last = ''
+  for (let left = PUBLISH_WAIT_MS; left > 0; left = deadline - now()) {
+    const first = last === ''
+    try {
+      const res = await get(url, Math.min(15_000, left))
+      if (res.ok) {
+        const { dist } = (await res.json()) as { dist: { integrity: string } }
+        if (dist.integrity === expected) return
+        last = 'mismatch'
+      } else last = `HTTP ${res.status}`
+    } catch (err) {
+      last = (err as Error).message
+    }
+    if (last === 'mismatch')
+      throw Error(`npm serves a different tarball for ${version} than the one benchmarked`)
+    if (first) console.log(`${version} is not on npm yet (${last}); waiting for npm's scan`)
+    await pause(Math.max(0, Math.min(20_000, deadline - now())))
+  }
+  throw Error(
+    `${version} is still not on npm (${last}). Once it is, re-run this job: a version already on npm is not published again.`,
+  )
+}
+
 if (import.meta.main) {
   const [mode, dir, sha] = process.argv.slice(2)
-  if (!dir || !sha || !['compare', 'check'].includes(mode))
-    throw Error('Usage: release.ts compare|check DIRECTORY CANDIDATE_SHA')
+  if (!dir || !['compare', 'check', 'published'].includes(mode) || (mode !== 'published' && !sha))
+    throw Error('Usage: release.ts compare|check DIRECTORY CANDIDATE_SHA, or published DIRECTORY')
+  const version = () => JSON.parse(readFileSync('package.json', 'utf8')).version
   if (mode === 'compare') await run(resolve(dir), sha)
-  else check(resolve(dir), sha, JSON.parse(readFileSync('package.json', 'utf8')).version)
+  else if (mode === 'check') check(resolve(dir), sha, version())
+  else await published(join(resolve(dir), 'candidate.tgz'), version())
 }
